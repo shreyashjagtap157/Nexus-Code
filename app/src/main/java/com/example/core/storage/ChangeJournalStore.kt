@@ -179,6 +179,7 @@ class ChangeJournalService(
     suspend fun undoSession(guard: PathGuard, sessionId: String): List<JournalEntry> {
         val entries = journalRepo.getForSession(sessionId)
             .filter { !it.isUndo && it.undoneByEntryId == null && it.changeType != ChangeType.GIT_COMMIT }
+            .asReversed()
             .sortedByDescending { it.timestampMs }
         return entries.map { undoEntry(guard, it) }
     }

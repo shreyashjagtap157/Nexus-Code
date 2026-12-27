@@ -26,10 +26,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Close
@@ -137,6 +140,7 @@ fun TaskScreen(
     onOpenGit: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenRules: () -> Unit,
+    onOpenAnalytics: () -> Unit,
     onCommandResponse: (Boolean) -> Unit
 ) {
     val ext = LocalAnvilColors.current
@@ -147,6 +151,7 @@ fun TaskScreen(
     var showCheckpointDialog by remember { mutableStateOf(false) }
     var showProviderMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var showTaskMenu by remember { mutableStateOf(false) }
     var showLimitsDialog by remember { mutableStateOf(false) }
     var architectId by remember(providers) { mutableStateOf(providers.firstOrNull()?.id.orEmpty()) }
     var coderId by remember(providers) { mutableStateOf(providers.getOrNull(1)?.id ?: providers.firstOrNull()?.id.orEmpty()) }
@@ -345,11 +350,32 @@ fun TaskScreen(
                         FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("Arena") }, modifier = Modifier.testTag("task_mode_arena"))
                     }
                     if (session != null) {
-                        IconButton(onClick = { showCheckpointDialog = true }, modifier = Modifier.testTag("task_checkpoints_button")) {
-                            Icon(Icons.Outlined.BookmarkAdd, contentDescription = "Session checkpoints")
-                        }
-                        IconButton(onClick = { showLimitsDialog = true }) {
-                            Icon(Icons.Outlined.Tune, contentDescription = "Configure task limits")
+                        Box {
+                            IconButton(onClick = { showTaskMenu = true }, modifier = Modifier.testTag("task_overflow_menu")) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "Task options")
+                            }
+                            DropdownMenu(expanded = showTaskMenu, onDismissRequest = { showTaskMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Checkpoints") },
+                                    leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, contentDescription = null) },
+                                    onClick = { showTaskMenu = false; showCheckpointDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Task Limits") },
+                                    leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null) },
+                                    onClick = { showTaskMenu = false; showLimitsDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Session Analytics") },
+                                    leadingIcon = { Icon(Icons.Outlined.Analytics, contentDescription = null) },
+                                    onClick = { showTaskMenu = false; onOpenAnalytics() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Clear Messages") },
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
+                                    onClick = { showTaskMenu = false; onClearMessages() }
+                                )
+                            }
                         }
                     }
                 }

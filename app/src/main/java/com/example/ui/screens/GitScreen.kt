@@ -59,10 +59,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.core.model.Workspace
+import com.example.core.tools.DiffSummaryCalculator
 import com.example.ui.GitUiState
+import com.example.ui.components.ChangedFilesChipRail
+import com.example.ui.components.DiffSummaryBar
 import com.example.ui.components.SyntaxHighlightedDiffBlock
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
@@ -342,32 +346,120 @@ fun GitScreen(
                 }
             }
             1 -> {
-                LazyColumn(contentPadding = PaddingValues(12.dp)) {
+                val rawDiff = gitState.status?.diffText.orEmpty()
+                val gitDiffSummary = remember(rawDiff) { DiffSummaryCalculator.fromUnifiedGitDiff(rawDiff) }
+                var selectedDiffFileId by remember(rawDiff) { mutableStateOf<String?>(null) }
+                val activeDiffText = remember(rawDiff, selectedDiffFileId, gitDiffSummary) {
+                    val fileStat = gitDiffSummary.files.find { it.id == selectedDiffFileId }
+                    if (fileStat != null) DiffSummaryCalculator.sliceGitDiffForPath(rawDiff, fileStat.path)
+                    else rawDiff
+                }
+                LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (gitDiffSummary.fileCount > 0) {
+                        item {
+                            DiffSummaryBar(summary = gitDiffSummary)
+                        }
+                        item {
+                            ChangedFilesChipRail(
+                                files = gitDiffSummary.files,
+                                selectedId = selectedDiffFileId,
+                                onSelect = { f ->
+                                    selectedDiffFileId = if (selectedDiffFileId == f.id) null else f.id
+                                }
+                            )
+                        }
+                    }
                     item {
                         SyntaxHighlightedDiffBlock(
-                            diffText = gitState.status?.diffText.orEmpty().ifBlank { "(No uncommitted diff)" }
+                            diffText = activeDiffText.ifBlank { "(No uncommitted diff)" }
                         )
                     }
                 }
             }
             2 -> {
+                var showGraph by remember { mutableStateOf(true) }
+                var releaseNotesText by remember { mutableStateOf<String?>(null) }
+                var reflogLines by remember { mutableStateOf<List<String>?>(null) }
+                val repoDir = remember(workspace.rootPath) { java.io.File(workspace.rootPath) }
+                val dagNodes = remember(gitState.log, workspace.rootPath) {
+                    com.example.enterprise.EnterpriseGitExtras.buildCommitDag(repoDir, maxCount = 30)
+                }
                 val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
+
+                releaseNotesText?.let { notes ->
+                    AlertDialog(
+                        onDismissRequest = { releaseNotesText = null },
+                        title = { Text("Generated Release Notes") },
+                        text = {
+                            OutlinedTextField(
+                                value = notes,
+                                onValueChange = {},
+                                readOnly = true,
+                                maxLines = 14,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        confirmButton = { TextButton(onClick = { releaseNotesText = null }) { Text("Close") } }
+                    )
+                }
+                reflogLines?.let { rows ->
+                    AlertDialog(
+                        onDismissRequest = { reflogLines = null },
+                        title = { Text("Git Reflog") },
+                        text = {
+                            OutlinedTextField(
+                                value = rows.joinToString("\n").ifEmpty { "(Empty reflog)" },
+                                onValueChange = {},
+                                readOnly = true,
+                                maxLines = 14,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        },
+                        confirmButton = { TextButton(onClick = { reflogLines = null }) { Text("Close") } }
+                    )
+                }
+
                 LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(gitState.log, key = { it.fullId }) { c ->
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, ext.borderSubtle, RoundedCornerShape(12.dp))
-                                .clickable { onLoadCommitDetail(c.fullId) }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text(c.shortId, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                    Text(fmt.format(Date(c.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { showGraph = !showGraph }) {
+                                Text(if (showGraph) "List View" else "DAG Graph")
+                            }
+                            OutlinedButton(onClick = {
+                                releaseNotesText = com.example.enterprise.EnterpriseGitExtras.generateReleaseNotes(repoDir)
+                            }) { Text("Release Notes") }
+                            OutlinedButton(onClick = {
+                                reflogLines = com.example.enterprise.EnterpriseGitExtras.inspectReflog(repoDir)
+                                    .map { "HEAD@{${it.index}} ${it.shortId} ${it.comment}" }
+                            }) { Text("Reflog") }
+                        }
+                    }
+                    if (showGraph && dagNodes.isNotEmpty()) {
+                        item {
+                            com.example.ui.components.BranchGraphView(
+                                nodes = dagNodes,
+                                onSelectCommit = { onLoadCommitDetail(it.fullId) }
+                            )
+                        }
+                    } else {
+                        items(gitState.log, key = { it.fullId }) { c ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, ext.borderSubtle, RoundedCornerShape(12.dp))
+                                    .clickable { onLoadCommitDetail(c.fullId) }
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                        Text(c.shortId, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        Text(fmt.format(Date(c.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(c.message, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text("${c.author} • Tap for diff", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(c.message, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text("${c.author} • Tap for diff", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }

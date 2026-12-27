@@ -108,27 +108,54 @@ fun ProvidersScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("LLM Providers", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        "Supports 19 presets across OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini, gateways, and local servers. Keys stay encrypted in Android Keystore.",
+                        "19 presets across OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini, gateways, and local servers. Keys stay encrypted in Android Keystore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    FilledTonalButton(
-                        onClick = onRunOfflineSelfTest,
-                        modifier = Modifier.testTag("providers_offline_selftest_button")
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
                     ) {
-                        Icon(Icons.Outlined.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Run All 4 Adapter Self-Test (Offline Loopback)")
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("DIAGNOSTICS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("Offline 4-Adapter Loopback Self-Test", style = MaterialTheme.typography.bodySmall)
+                            }
+                            FilledTonalButton(
+                                onClick = onRunOfflineSelfTest,
+                                modifier = Modifier.testTag("providers_offline_selftest_button")
+                            ) {
+                                Icon(Icons.Outlined.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Run")
+                            }
+                        }
                     }
+                    Text(
+                        "CONFIGURED PROFILES (${providers.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
 
             if (providers.isEmpty()) {
                 item {
-                    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
+                    ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("No providers configured", style = MaterialTheme.typography.titleMedium)
                             Text(

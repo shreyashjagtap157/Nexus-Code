@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,17 +13,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AttachMoney
+import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,12 +50,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.AppSettings
 import com.example.core.model.ApprovalMode
+import com.example.core.model.ProviderPricingRate
+import com.example.core.model.ProviderProfile
+import com.example.core.model.ThemeAccent
 import com.example.core.model.ThemeMode
+import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 
@@ -49,6 +70,7 @@ import com.example.ui.theme.LocalAnvilColors
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    providers: List<ProviderProfile>,
     deviceBinaries: Map<String, String?>,
     exportedPreview: Pair<String, String>?,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
@@ -84,15 +106,14 @@ fun SettingsScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Text("Settings", style = MaterialTheme.typography.headlineSmall)
         }
 
-        // Appearance
         item {
-            SettingsCard("Appearance") {
+            CollapsibleSettingsSection("Appearance", Icons.Outlined.Palette, initiallyExpanded = true) {
                 Text("Theme", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeMode.entries.forEach { mode ->
@@ -103,11 +124,27 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Text("Accent Color", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThemeAccent.entries.forEach { accent ->
+                        FilterChip(
+                            selected = settings.themeAccent == accent,
+                            onClick = { onUpdateSettings { it.copy(themeAccent = accent) } },
+                            label = { Text(accent.displayName) }
+                        )
+                    }
+                }
                 SettingsToggle("Dynamic color (Android 12+)", settings.dynamicColor) { v ->
                     onUpdateSettings { it.copy(dynamicColor = v) }
                 }
                 SettingsToggle("High contrast mode", settings.highContrast) { v ->
                     onUpdateSettings { it.copy(highContrast = v) }
+                }
+                SettingsToggle("Show code minimap in editor", settings.showMinimap) { v ->
+                    onUpdateSettings { it.copy(showMinimap = v) }
+                }
+                SettingsToggle("Zen Mode (hide top/bottom chrome)", settings.zenMode) { v ->
+                    onUpdateSettings { it.copy(zenMode = v) }
                 }
                 Text("Editor font size: ${settings.editorFontSizeSp} sp", style = MaterialTheme.typography.bodySmall)
                 Slider(
@@ -115,6 +152,13 @@ fun SettingsScreen(
                     onValueChange = { sz -> onUpdateSettings { it.copy(editorFontSizeSp = sz.toInt()) } },
                     valueRange = 10f..22f,
                     steps = 11
+                )
+                Text("UI Font Scale hint: ${settings.fontScalePercent}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.fontScalePercent.toFloat(),
+                    onValueChange = { pct -> onUpdateSettings { it.copy(fontScalePercent = pct.toInt()) } },
+                    valueRange = 85f..130f,
+                    steps = 8
                 )
                 OutlinedButton(onClick = onOpenShortcuts) {
                     Icon(Icons.Outlined.Keyboard, contentDescription = null)
@@ -124,9 +168,8 @@ fun SettingsScreen(
             }
         }
 
-        // Approval & Safety
         item {
-            SettingsCard("Approval & Safety") {
+            CollapsibleSettingsSection("Approval & Safety", Icons.Outlined.Security, initiallyExpanded = true) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ApprovalMode.entries.forEach { m ->
                         FilterChip(
@@ -135,6 +178,19 @@ fun SettingsScreen(
                             label = { Text(m.displayName) }
                         )
                     }
+                }
+                Text("RBAC Security Role", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.enterprise.RbacRole.entries.forEach { role ->
+                        FilterChip(
+                            selected = settings.rbacRole == role.name,
+                            onClick = { onUpdateSettings { it.copy(rbacRole = role.name) } },
+                            label = { Text(role.displayName) }
+                        )
+                    }
+                }
+                SettingsToggle("Ephemeral session mode (in-memory wipeable buffer)", settings.ephemeralMode) { v ->
+                    onUpdateSettings { it.copy(ephemeralMode = v) }
                 }
                 SettingsToggle("Allow HTTP for local hosts (Ollama, LM Studio)", settings.allowCleartextLocalHosts) { v ->
                     onUpdateSettings { it.copy(allowCleartextLocalHosts = v) }
@@ -153,13 +209,12 @@ fun SettingsScreen(
             }
         }
 
-        // Ignore rules
         item {
-            SettingsCard("Ignore Rules (.gitignore + custom)") {
+            CollapsibleSettingsSection("Ignore & Filter Rules", Icons.Outlined.FilterAlt, initiallyExpanded = false) {
                 OutlinedTextField(
                     value = ignoreDraft,
                     onValueChange = { ignoreDraft = it },
-                    label = { Text("Custom ignore patterns") },
+                    label = { Text("Custom ignore patterns (.gitignore + custom)") },
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -170,9 +225,8 @@ fun SettingsScreen(
             }
         }
 
-        // Allowed Commands + Sandbox Notice
         item {
-            SettingsCard("Sandboxed Commands") {
+            CollapsibleSettingsSection("Sandbox & Web Tools", Icons.Outlined.Terminal, initiallyExpanded = false) {
                 Text(
                     "Commands run inside the Android app sandbox and cannot access other apps' data or root binaries. Only binaries present on this device can be enabled.",
                     style = MaterialTheme.typography.bodySmall,
@@ -200,12 +254,7 @@ fun SettingsScreen(
                         }
                     }
                 }
-            }
-        }
-
-        // Web tools
-        item {
-            SettingsCard("Web Tools (off by default)") {
+                HorizontalDivider()
                 SettingsToggle("Enable fetch_url (HTTPS GET only)", settings.webToolsEnabled) { v ->
                     onUpdateSettings { it.copy(webToolsEnabled = v) }
                 }
@@ -237,9 +286,54 @@ fun SettingsScreen(
             }
         }
 
-        // Export & Cache
         item {
-            SettingsCard("Session Export & Storage") {
+            CollapsibleSettingsSection("Local Token Pricing Rates", Icons.Outlined.AttachMoney, initiallyExpanded = false) {
+                Text(
+                    "Editable USD per 1M tokens used solely by Analytics for offline cost estimates. Local servers default to $0.00.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (providers.isEmpty()) {
+                    Text("No providers configured yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                providers.forEach { p ->
+                    val rate = settings.pricingRates[p.id] ?: SessionAnalyticsCalculator.defaultRateFor(p)
+                    var inDraft by remember(p.id, rate.inputPerMillionUsd) { mutableStateOf(rate.inputPerMillionUsd.toString()) }
+                    var outDraft by remember(p.id, rate.outputPerMillionUsd) { mutableStateOf(rate.outputPerMillionUsd.toString()) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${p.displayName} (${p.modelName})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = inDraft,
+                                onValueChange = { inDraft = it },
+                                label = { Text("In $/1M") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = outDraft,
+                                onValueChange = { outDraft = it },
+                                label = { Text("Out $/1M") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = {
+                                val next = ProviderPricingRate(
+                                    inputPerMillionUsd = inDraft.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                                    outputPerMillionUsd = outDraft.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                )
+                                onUpdateSettings { s -> s.copy(pricingRates = s.pricingRates + (p.id to next)) }
+                            }) { Text("Save") }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            CollapsibleSettingsSection("Session Export & Storage", Icons.Outlined.Save, initiallyExpanded = false) {
                 SettingsToggle("Include large file bodies in export", settings.includeLargeFilesInExport) { v ->
                     onUpdateSettings { it.copy(includeLargeFilesInExport = v) }
                 }
@@ -259,15 +353,49 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+private fun CollapsibleSettingsSection(
+    title: String,
+    icon: ImageVector,
+    initiallyExpanded: Boolean,
+    content: @Composable () -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(
+                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(color = ext.borderSubtle)
+                    content()
+                }
+            }
         }
     }
 }

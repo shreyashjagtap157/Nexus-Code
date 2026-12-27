@@ -26,17 +26,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.RateReview
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -61,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +68,7 @@ import com.example.core.model.SessionStatus
 import com.example.core.model.TaskSession
 import com.example.core.model.Workspace
 import com.example.core.storage.WorkspaceTemplate
+import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.ui.components.NewWorkspaceWizardDialog
 import com.example.ui.components.StatusBadge
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -86,6 +85,9 @@ fun HomeScreen(
     sessions: List<TaskSession>,
     providers: List<ProviderProfile>,
     pendingReviewCount: Int,
+    changedFilesCount: Int,
+    totalTokens: Int,
+    gitBranch: String?,
     onSelectWorkspace: (Workspace) -> Unit,
     onOpenSafTree: (Uri) -> Unit,
     onImportZip: (Uri) -> Unit,
@@ -95,13 +97,9 @@ fun HomeScreen(
     onOpenSession: (TaskSession) -> Unit,
     onDeleteSession: (String) -> Unit,
     onOpenProviders: () -> Unit,
-    onOpenJournal: () -> Unit,
-    onOpenGit: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenAnalytics: () -> Unit,
     onOpenReview: () -> Unit,
-    onOpenCommandPalette: () -> Unit,
-    onOpenProjectRules: () -> Unit,
-    onRunAdapterSelfTest: () -> Unit
+    onOpenGit: () -> Unit
 ) {
     val ext = LocalAnvilColors.current
     val safLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -128,17 +126,17 @@ fun HomeScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Hero command banner
+        // 1. Compact Workspace Spotlight
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(
                         Brush.linearGradient(
                             colors = if (ext.isDark) {
                                 listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f),
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
                                     MaterialTheme.colorScheme.surfaceContainerHigh
                                 )
                             } else {
@@ -149,8 +147,8 @@ fun HomeScreen(
                             }
                         )
                     )
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f), RoundedCornerShape(22.dp))
-                    .padding(20.dp)
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                    .padding(18.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -158,61 +156,55 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(
-                                Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "OBSIDIAN FORGE STUDIO",
+                                text = "OBSIDIAN FORGE",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.clickable(onClick = onOpenCommandPalette)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        if (gitBranch != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .border(1.dp, ext.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenGit)
                             ) {
-                                Icon(Icons.Outlined.Search, contentDescription = "Open command palette", modifier = Modifier.size(14.dp))
-                                Text("Ctrl+K", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = "⎇ $gitBranch",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
+
                     Text(
                         text = activeWorkspace?.name ?: "Anvil Code",
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = buildString {
-                            if (activeWorkspace != null) {
-                                append(if (activeWorkspace.isGitRepo) "Git repository ready" else "Local workspace")
-                                append(" • ")
-                            }
-                            append(defaultProvider?.let { "${it.displayName} (${it.modelName})" } ?: "No LLM provider configured")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = defaultProvider?.let { "${it.displayName} • ${it.modelName}" }
+                            ?: "No LLM provider configured yet",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(2.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onNewTask,
-                            modifier = Modifier.testTag("home_new_task_button")
-                        ) {
+                        Button(onClick = onNewTask, modifier = Modifier.testTag("home_new_task_button")) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("New Task")
@@ -225,20 +217,12 @@ fun HomeScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("New / Clone")
                         }
-                        if (pendingReviewCount > 0) {
-                            FilledTonalButton(
-                                onClick = onOpenReview,
-                                modifier = Modifier.testTag("home_review_pending_button")
-                            ) {
-                                Text("Review ($pendingReviewCount)")
-                            }
-                        }
                     }
                 }
             }
         }
 
-        // Quick-switch workspace pill strip
+        // 2. Quick-switch workspace pills
         if (workspaces.size > 1) {
             item {
                 Row(
@@ -259,25 +243,53 @@ fun HomeScreen(
             }
         }
 
-        // Quick Tools & Studio Actions
+        // 3. Crisp 2x2 Studio Metrics Strip
         item {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                QuickNavChip("Providers", "${providers.size} configured", Icons.Outlined.Hub, onOpenProviders, "home_providers_chip")
-                QuickNavChip("Rules & Notes", "ANVIL.md memory", Icons.Outlined.Description, onOpenProjectRules, "home_rules_chip")
-                QuickNavChip("Self-Test", "Verify 4 adapters", Icons.Outlined.Verified, onRunAdapterSelfTest, "home_selftest_chip")
-                QuickNavChip("Journal", "Atomic undo log", Icons.Outlined.History, onOpenJournal, "home_journal_chip")
-                if (activeWorkspace?.isGitRepo == true) {
-                    QuickNavChip("Git VCS", "Branches & stash", Icons.Outlined.Code, onOpenGit, "home_git_chip")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    StudioMetricCard(
+                        title = "Pending Reviews",
+                        value = "$pendingReviewCount",
+                        icon = Icons.Outlined.RateReview,
+                        accent = if (pendingReviewCount > 0) ext.warning else MaterialTheme.colorScheme.primary,
+                        onClick = onOpenReview,
+                        testTag = "home_metric_reviews",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricCard(
+                        title = "Changed Files",
+                        value = "$changedFilesCount",
+                        icon = Icons.Outlined.FolderOpen,
+                        accent = if (changedFilesCount > 0) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = if (activeWorkspace?.isGitRepo == true) onOpenGit else onOpenReview,
+                        testTag = "home_metric_changed",
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                QuickNavChip("Settings", "Safety & theme", Icons.Outlined.Settings, onOpenSettings, "home_settings_chip")
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    StudioMetricCard(
+                        title = "Total Tokens",
+                        value = SessionAnalyticsCalculator.formatCompactTokens(totalTokens),
+                        icon = Icons.Outlined.Analytics,
+                        accent = ext.reasoning,
+                        onClick = onOpenAnalytics,
+                        testTag = "home_metric_tokens",
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricCard(
+                        title = "Providers Ready",
+                        value = "${providers.size}",
+                        icon = Icons.Outlined.Hub,
+                        accent = if (providers.isNotEmpty()) MaterialTheme.colorScheme.primary else ext.warning,
+                        onClick = onOpenProviders,
+                        testTag = "home_metric_providers",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
-        // Workspaces section
+        // 4. Workspaces
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -310,7 +322,7 @@ fun HomeScreen(
             val selected = ws.id == activeWorkspace?.id
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
                     else MaterialTheme.colorScheme.surfaceContainer
                 ),
                 shape = RoundedCornerShape(14.dp),
@@ -332,7 +344,7 @@ fun HomeScreen(
                         Icons.Rounded.Folder,
                         contentDescription = null,
                         tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -352,8 +364,9 @@ fun HomeScreen(
             }
         }
 
-        // Recent Sessions
+        // 5. Recent Sessions
         item {
+            Spacer(Modifier.height(2.dp))
             Text("Recent Tasks", style = MaterialTheme.typography.titleLarge)
         }
 
@@ -362,7 +375,9 @@ fun HomeScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(24.dp),
@@ -373,12 +388,12 @@ fun HomeScreen(
                             Icons.Outlined.PlayArrow,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(34.dp)
                         )
                         Text("No tasks yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = if (providers.isEmpty()) "Add a provider in Providers, then tap New Task to start."
-                            else "Try Agent mode, Architect→Coder Council mode, or side-by-side Arena comparison.",
+                            text = if (providers.isEmpty()) "Open More → Providers to add a key, then tap New Task."
+                            else "Try Agent mode, Architect→Coder Council, or Arena comparison.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -415,8 +430,9 @@ fun HomeScreen(
                                 StatusBadge(session.status)
                             }
                             Text(
-                                text = "Step ${session.stepCount}/${session.limits.maxSteps} • ${session.usage.totalTokens} tok • ${timeFmt.format(Date(session.updatedAtMs))}" +
-                                    if (session.status == SessionStatus.INTERRUPTED) " • Tap to resume" else "",
+                                text = "Step ${session.stepCount}/${session.limits.maxSteps} • ${SessionAnalyticsCalculator.formatCompactTokens(session.usage.totalTokens)} tok • ${timeFmt.format(Date(session.updatedAtMs))}" +
+                                    if (session.status == SessionStatus.INTERRUPTED) " • Resume" else "",
+                                fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -432,32 +448,43 @@ fun HomeScreen(
 }
 
 @Composable
-private fun QuickNavChip(
+private fun StudioMetricCard(
     title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    value: String,
+    icon: ImageVector,
+    accent: Color,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
             .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+            Text(
+                value,
+                fontFamily = JetBrainsMonoFontFamily,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
         }
     }
 }

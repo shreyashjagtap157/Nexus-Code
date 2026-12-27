@@ -41,7 +41,9 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -78,9 +80,13 @@ import androidx.compose.ui.unit.sp
 import com.example.core.model.AppSettings
 import com.example.core.model.FileNode
 import com.example.core.model.Workspace
+import com.example.core.tools.FileTemplate
+import com.example.core.tools.FileTemplates
 import com.example.core.tools.SymbolSearchEngine
 import com.example.ui.OpenFileState
 import com.example.ui.WorkspaceGrepMatch
+import com.example.ui.components.CodeMinimap
+import com.example.ui.components.MarkdownPreviewPane
 import com.example.ui.syntax.SyntaxHighlighter
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
@@ -92,6 +98,8 @@ fun FilesScreen(
     fileTree: List<FileNode>,
     openFile: OpenFileState?,
     openTabs: List<OpenFileState>,
+    splitViewEnabled: Boolean,
+    secondaryTabPath: String?,
     grepResults: List<WorkspaceGrepMatch>,
     symbolResults: List<SymbolSearchEngine.SymbolMatch>,
     isSearchingWorkspace: Boolean,
@@ -102,12 +110,19 @@ fun FilesScreen(
     onSwitchTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onCloseFile: () -> Unit,
+    onToggleSplitView: () -> Unit,
+    onSelectSecondaryTab: (String?) -> Unit,
     onEditContent: (String) -> Unit,
+    onEditTabContent: (String, String) -> Unit,
     onSaveFile: () -> Unit,
+    onSaveTab: (String) -> Unit,
     onUndo: () -> Unit,
+    onUndoTab: (String) -> Unit,
     onRedo: () -> Unit,
+    onRedoTab: (String) -> Unit,
     onToggleSoftWrap: () -> Unit,
     onCreate: (String, Boolean) -> Unit,
+    onCreateFromTemplate: (String, FileTemplate) -> Unit,
     onRenameMove: (String, String) -> Unit,
     onDuplicate: (String) -> Unit,
     onDeleteToTrash: (String) -> Unit,
@@ -123,24 +138,55 @@ fun FilesScreen(
     var renameTarget by remember { mutableStateOf<FileNode?>(null) }
 
     if (showCreateDialog != null) {
-        var name by remember { mutableStateOf("") }
         val isDir = showCreateDialog == true
+        var selectedTemplate by remember { mutableStateOf(FileTemplates.all.first()) }
+        var name by remember(isDir) { mutableStateOf(if (isDir) "" else FileTemplates.all.first().suggestedPath) }
         AlertDialog(
             onDismissRequest = { showCreateDialog = null },
-            title = { Text(if (isDir) "New Folder" else "New File") },
+            title = { Text(if (isDir) "New Folder" else "New File from Template") },
             text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Relative path") },
-                    placeholder = { Text(if (isDir) "src/utils" else "src/Helper.kt") }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!isDir) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FileTemplates.all.forEach { tpl ->
+                                FilterChip(
+                                    selected = selectedTemplate.id == tpl.id,
+                                    onClick = {
+                                        selectedTemplate = tpl
+                                        name = tpl.suggestedPath
+                                    },
+                                    label = { Text(tpl.label) }
+                                )
+                            }
+                        }
+                        Text(
+                            selectedTemplate.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Relative path") },
+                        placeholder = { Text(if (isDir) "src/utils" else "src/Helper.kt") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("new_file_path_input")
+                    )
+                }
             },
             confirmButton = {
                 Button(onClick = {
-                    if (name.isNotBlank()) onCreate(name.trim(), isDir)
+                    val trimmed = name.trim()
+                    if (trimmed.isNotBlank()) {
+                        if (isDir) onCreate(trimmed, true)
+                        else onCreateFromTemplate(trimmed, selectedTemplate)
+                    }
                     showCreateDialog = null
-                }) { Text("Create") }
+                }, modifier = Modifier.testTag("confirm_create_file_button")) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { showCreateDialog = null }) { Text("Cancel") } }
         )
@@ -189,6 +235,11 @@ fun FilesScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val twoPane = maxWidth >= 700.dp
+        val canSplit = maxWidth >= 840.dp
+        val secondaryFile = if (splitViewEnabled && canSplit) {
+            openTabs.find { it.relativePath == secondaryTabPath }
+                ?: openTabs.firstOrNull { it.relativePath != openFile?.relativePath }
+        } else null
 
         val leftPane: @Composable (Modifier) -> Unit = { mod ->
             Column(modifier = mod) {
@@ -205,7 +256,7 @@ fun FilesScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { showCreateDialog = false }, modifier = Modifier.testTag("files_new_file")) {
-                            Icon(Icons.Outlined.NoteAdd, contentDescription = "New file")
+                            Icon(Icons.Outlined.NoteAdd, contentDescription = "New file from template")
                         }
                         IconButton(onClick = { showCreateDialog = true }, modifier = Modifier.testTag("files_new_dir")) {
                             Icon(Icons.Outlined.CreateNewFolder, contentDescription = "New folder")
@@ -271,7 +322,7 @@ fun FilesScreen(
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -290,7 +341,7 @@ fun FilesScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                                    modifier = Modifier.padding(start = 10.dp)
                                 ) {
                                     Text(
                                         text = tab.relativePath.substringAfterLast('/') + if (tab.isDirty) " •" else "",
@@ -300,10 +351,9 @@ fun FilesScreen(
                                         maxLines = 1
                                     )
                                     IconButton(
-                                        onClick = { onCloseTab(tab.relativePath) },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { onCloseTab(tab.relativePath) }
                                     ) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Close tab ${tab.relativePath}", modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close tab ${tab.relativePath}", modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
@@ -312,18 +362,89 @@ fun FilesScreen(
                     HorizontalDivider()
                 }
                 if (openFile != null) {
-                    FileEditorPane(
-                        openFile = openFile,
-                        settings = settings,
-                        showBack = !twoPane,
-                        onBack = onCloseFile,
-                        onEdit = onEditContent,
-                        onSave = onSaveFile,
-                        onUndo = onUndo,
-                        onRedo = onRedo,
-                        onToggleSoftWrap = onToggleSoftWrap,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (canSplit && splitViewEnabled) {
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            FileEditorPane(
+                                openFile = openFile,
+                                settings = settings,
+                                showBack = false,
+                                showSplitToggle = true,
+                                splitEnabled = true,
+                                onToggleSplit = onToggleSplitView,
+                                onBack = onCloseFile,
+                                onEdit = onEditContent,
+                                onSave = onSaveFile,
+                                onUndo = onUndo,
+                                onRedo = onRedo,
+                                onToggleSoftWrap = onToggleSoftWrap,
+                                modifier = Modifier.weight(1f).fillMaxHeight()
+                            )
+                            VerticalDivider()
+                            if (secondaryFile != null) {
+                                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        openTabs.filter { it.relativePath != openFile.relativePath }.forEach { opt ->
+                                            FilterChip(
+                                                selected = opt.relativePath == secondaryFile.relativePath,
+                                                onClick = { onSelectSecondaryTab(opt.relativePath) },
+                                                label = { Text(opt.relativePath.substringAfterLast('/'), maxLines = 1) }
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider()
+                                    FileEditorPane(
+                                        openFile = secondaryFile,
+                                        settings = settings,
+                                        showBack = false,
+                                        showSplitToggle = false,
+                                        splitEnabled = true,
+                                        onToggleSplit = {},
+                                        onBack = {},
+                                        onEdit = { onEditTabContent(secondaryFile.relativePath, it) },
+                                        onSave = { onSaveTab(secondaryFile.relativePath) },
+                                        onUndo = { onUndoTab(secondaryFile.relativePath) },
+                                        onRedo = { onRedoTab(secondaryFile.relativePath) },
+                                        onToggleSoftWrap = onToggleSoftWrap,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().padding(16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "Open a second file from the explorer to compare or edit side-by-side.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        FileEditorPane(
+                            openFile = openFile,
+                            settings = settings,
+                            showBack = !twoPane,
+                            showSplitToggle = canSplit,
+                            splitEnabled = splitViewEnabled,
+                            onToggleSplit = onToggleSplitView,
+                            onBack = onCloseFile,
+                            onEdit = onEditContent,
+                            onSave = onSaveFile,
+                            onUndo = onUndo,
+                            onRedo = onRedo,
+                            onToggleSoftWrap = onToggleSoftWrap,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 } else {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
@@ -571,6 +692,9 @@ private fun FileEditorPane(
     openFile: OpenFileState,
     settings: AppSettings,
     showBack: Boolean,
+    showSplitToggle: Boolean,
+    splitEnabled: Boolean,
+    onToggleSplit: () -> Unit,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
     onSave: () -> Unit,
@@ -581,10 +705,15 @@ private fun FileEditorPane(
 ) {
     val ext = LocalAnvilColors.current
     var editMode by remember(openFile.relativePath) { mutableStateOf(false) }
+    var previewMarkdown by remember(openFile.relativePath) { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
 
+    val isMarkdown = remember(openFile.relativePath) {
+        val low = openFile.relativePath.lowercase()
+        low.endsWith(".md") || low.endsWith(".markdown")
+    }
     val language = remember(openFile.relativePath) { SyntaxHighlighter.detectLanguage(openFile.relativePath) }
     val highlighted = remember(openFile.content, language, ext.isDark) {
         SyntaxHighlighter.highlight(openFile.content, language, ext.isDark)
@@ -594,7 +723,7 @@ private fun FileEditorPane(
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Column {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (showBack) {
@@ -611,7 +740,7 @@ private fun FileEditorPane(
                         )
                         openFile.metadata?.let { m ->
                             Text(
-                                text = "${language.displayName} • ${m.encoding.label} • ${m.lineEnding.label} • ${m.sizeBytes}B • ${m.lineCount} lines",
+                                text = "${language.displayName} • ${m.encoding.label} • ${m.lineEnding.label} • ${m.sizeBytes}B • ${m.lineCount}L",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -620,7 +749,28 @@ private fun FileEditorPane(
                         }
                     }
                     if (openFile.hexPreview == null) {
-                        IconButton(onClick = { editMode = !editMode }, modifier = Modifier.testTag("editor_toggle_mode")) {
+                        if (isMarkdown) {
+                            IconButton(
+                                onClick = { previewMarkdown = !previewMarkdown; if (previewMarkdown) editMode = false },
+                                modifier = Modifier.testTag("editor_markdown_preview_toggle")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Article,
+                                    contentDescription = if (previewMarkdown) "Hide Markdown preview" else "Preview Markdown",
+                                    tint = if (previewMarkdown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (showSplitToggle) {
+                            IconButton(onClick = onToggleSplit, modifier = Modifier.testTag("editor_split_toggle")) {
+                                Icon(
+                                    Icons.Rounded.Splitscreen,
+                                    contentDescription = if (splitEnabled) "Disable split view" else "Enable side-by-side split view",
+                                    tint = if (splitEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        IconButton(onClick = { editMode = !editMode; if (editMode) previewMarkdown = false }, modifier = Modifier.testTag("editor_toggle_mode")) {
                             Icon(if (editMode) Icons.Rounded.Visibility else Icons.Outlined.Edit, contentDescription = if (editMode) "Switch to viewer" else "Switch to editor")
                         }
                         IconButton(onClick = { showFind = !showFind }) {
@@ -653,6 +803,7 @@ private fun FileEditorPane(
                         Button(onClick = {
                             if (findQuery.isNotEmpty()) {
                                 editMode = true
+                                previewMarkdown = false
                                 onEdit(openFile.content.replace(findQuery, replaceQuery))
                             }
                         }) { Text("All") }
@@ -675,6 +826,12 @@ private fun FileEditorPane(
                 Spacer(Modifier.height(8.dp))
                 Text(openFile.hexPreview, fontFamily = JetBrainsMonoFontFamily, fontSize = settings.editorFontSizeSp.sp)
             }
+        } else if (previewMarkdown && isMarkdown) {
+            MarkdownPreviewPane(
+                markdown = openFile.content,
+                fontSizeSp = settings.editorFontSizeSp,
+                modifier = Modifier.weight(1f)
+            )
         } else {
             val lines = remember(openFile.content) { openFile.content.split("\n") }
             val gutterWidth = (lines.size.toString().length.coerceAtLeast(2) * 10 + 16).dp
@@ -722,6 +879,12 @@ private fun FileEditorPane(
                         fontSize = settings.editorFontSizeSp.sp,
                         lineHeight = (settings.editorFontSizeSp * 1.45f).sp,
                         modifier = codeMod
+                    )
+                }
+                if (settings.showMinimap) {
+                    CodeMinimap(
+                        content = openFile.content,
+                        modifier = Modifier.padding(end = 6.dp)
                     )
                 }
             }

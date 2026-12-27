@@ -45,15 +45,20 @@ import com.example.core.storage.EntityMappers
 import com.example.core.storage.PathGuard
 import com.example.core.storage.SessionExporter
 import com.example.core.storage.WorkspaceTemplate
+import com.example.core.tools.AnalyticsSnapshot
 import com.example.core.tools.CommandRunner
 import com.example.core.tools.DiffEngine
+import com.example.core.tools.DiffSummaryCalculator
 import com.example.core.tools.FileEncodingUtils
+import com.example.core.tools.FileTemplate
 import com.example.core.tools.GitCommitDetail
 import com.example.core.tools.GitStashInfo
 import com.example.core.tools.GitTagInfo
+import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.core.tools.SymbolSearchEngine
 import com.example.core.tools.ToolContext
 import com.example.core.tools.ToolExecutionOutcome
+import com.example.core.tools.TotalDiffSummary
 import com.example.service.AgentForegroundService
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +118,17 @@ data class SessionCheckpoint(
     val messageCount: Int,
     val lastTimestampMs: Long,
     val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class TerminalCommandEntry(
+    val id: String,
+    val commandLine: String,
+    val cwd: String,
+    val exitCode: Int,
+    val timedOut: Boolean,
+    val durationMs: Long,
+    val output: String,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -244,6 +260,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _exportedPreview = MutableStateFlow<Pair<String, String>?>(null)
     val exportedPreview: StateFlow<Pair<String, String>?> = _exportedPreview.asStateFlow()
+
+    private val _terminalHistory = MutableStateFlow<List<TerminalCommandEntry>>(emptyList())
+    val terminalHistory: StateFlow<List<TerminalCommandEntry>> = _terminalHistory.asStateFlow()
+
+    private val _isRunningTerminalCmd = MutableStateFlow(false)
+    val isRunningTerminalCmd: StateFlow<Boolean> = _isRunningTerminalCmd.asStateFlow()
+
+    private val _quickOpenRecents = MutableStateFlow<List<String>>(emptyList())
+    val quickOpenRecents: StateFlow<List<String>> = _quickOpenRecents.asStateFlow()
+
+    private val _splitViewEnabled = MutableStateFlow(false)
+    val splitViewEnabled: StateFlow<Boolean> = _splitViewEnabled.asStateFlow()
+
+    private val _secondaryTabPath = MutableStateFlow<String?>(null)
+    val secondaryTabPath: StateFlow<String?> = _secondaryTabPath.asStateFlow()
+
+    private val snippetStore = com.example.enterprise.SnippetAndScratchpadStore(app)
+    private val _snippets = MutableStateFlow(snippetStore.loadSnippets())
+    val snippets: StateFlow<List<com.example.enterprise.CodeSnippet>> = _snippets.asStateFlow()
+
+    private val _scratchpads = MutableStateFlow(snippetStore.loadScratchpads())
+    val scratchpads: StateFlow<List<com.example.enterprise.ScratchpadTab>> = _scratchpads.asStateFlow()
+
+    val diffSummary: StateFlow<TotalDiffSummary> = pendingChanges
+        .map { DiffSummaryCalculator.fromProposedChanges(it) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            TotalDiffSummary(emptyList(), 0, 0, 0, 0, 0)
+        )
+
+    val analyticsSnapshot: StateFlow<AnalyticsSnapshot> = combine(
+        sessions,
+        providers,
+        allJournalEntries,
+        settings
+    ) { sess, prov, journal, s ->
+        SessionAnalyticsCalculator.compute(sess, prov, journal, s.pricingRates)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        SessionAnalyticsCalculator.compute(emptyList(), emptyList(), emptyList(), emptyMap())
+    )
 
     private var activeAgentJob: Job? = null
     private var messageObserverJob: Job? = null
@@ -592,10 +651,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_openFile.value?.relativePath == relativePath) {
             _openFile.value = remaining.lastOrNull()
         }
+        if (_secondaryTabPath.value == relativePath) {
+            _secondaryTabPath.value = remaining.firstOrNull { it.relativePath != _openFile.value?.relativePath }?.relativePath
+        }
+    }
+
+    fun toggleSplitView() {
+        val next = !_splitViewEnabled.value
+        _splitViewEnabled.value = next
+        if (next && _secondaryTabPath.value == null) {
+            _secondaryTabPath.value = _openTabs.value
+                .firstOrNull { it.relativePath != _openFile.value?.relativePath }
+                ?.relativePath
+        }
+    }
+
+    fun setSecondaryTab(relativePath: String?) {
+        _secondaryTabPath.value = relativePath
     }
 
     fun openFile(relativePath: String, startLine: Int = 1) {
         val ws = activeWorkspace.value ?: return
+        _quickOpenRecents.value = (listOf(relativePath) + _quickOpenRecents.value.filterNot { it == relativePath }).take(12)
         val existingTab = _openTabs.value.find { it.relativePath == relativePath && it.isDirty && startLine == 1 }
         if (existingTab != null) {
             _openFile.value = existingTab
@@ -715,6 +792,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateTabContent(relativePath: String, newContent: String) {
+        val target = _openTabs.value.find { it.relativePath == relativePath } ?: return
+        if (newContent == target.content) return
+        val updated = target.copy(
+            content = newContent,
+            isDirty = newContent != target.originalContent,
+            undoStack = (target.undoStack + target.content).takeLast(40),
+            redoStack = emptyList()
+        )
+        if (_openFile.value?.relativePath == relativePath) {
+            upsertOpenTab(updated)
+        } else {
+            _openTabs.value = _openTabs.value.map { if (it.relativePath == relativePath) updated else it }
+        }
+    }
+
+    fun undoTab(relativePath: String) {
+        val target = _openTabs.value.find { it.relativePath == relativePath } ?: return
+        val prev = target.undoStack.lastOrNull() ?: return
+        val updated = target.copy(
+            content = prev,
+            isDirty = prev != target.originalContent,
+            undoStack = target.undoStack.dropLast(1),
+            redoStack = (target.redoStack + target.content).takeLast(40)
+        )
+        if (_openFile.value?.relativePath == relativePath) {
+            upsertOpenTab(updated)
+        } else {
+            _openTabs.value = _openTabs.value.map { if (it.relativePath == relativePath) updated else it }
+        }
+    }
+
+    fun redoTab(relativePath: String) {
+        val target = _openTabs.value.find { it.relativePath == relativePath } ?: return
+        val next = target.redoStack.lastOrNull() ?: return
+        val updated = target.copy(
+            content = next,
+            isDirty = next != target.originalContent,
+            undoStack = (target.undoStack + target.content).takeLast(40),
+            redoStack = target.redoStack.dropLast(1)
+        )
+        if (_openFile.value?.relativePath == relativePath) {
+            upsertOpenTab(updated)
+        } else {
+            _openTabs.value = _openTabs.value.map { if (it.relativePath == relativePath) updated else it }
+        }
+    }
+
+    fun saveTab(relativePath: String) {
+        val ws = activeWorkspace.value ?: return
+        val target = _openTabs.value.find { it.relativePath == relativePath } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                if (guard.isProtected(target.relativePath)) {
+                    showBanner("Cannot save protected file: ${target.relativePath}")
+                    return@launch
+                }
+                val file = guard.resolve(target.relativePath, allowRoot = false)
+                val normalized = target.content.replace("\r\n", "\n")
+                val toWrite = if (target.metadata?.lineEnding == com.example.core.model.LineEnding.CRLF) {
+                    normalized.replace("\n", "\r\n")
+                } else normalized
+                com.example.core.storage.AtomicFileWriter.writeAtomic(file, toWrite)
+                val meta = FileEncodingUtils.metadataOf(file, target.relativePath, guard.isProtected(target.relativePath))
+                val updated = target.copy(originalContent = target.content, isDirty = false, metadata = meta)
+                if (_openFile.value?.relativePath == relativePath) {
+                    upsertOpenTab(updated)
+                } else {
+                    _openTabs.value = _openTabs.value.map { if (it.relativePath == relativePath) updated else it }
+                }
+                showBanner("Saved ${target.relativePath}")
+                refreshWorkspaceData(ws)
+            }.onFailure { showBanner("Save failed: ${it.message}") }
+        }
+    }
+
     fun createFileOrDir(relativePath: String, isDir: Boolean) {
         val ws = activeWorkspace.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -729,6 +883,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!isDir) openFile(relativePath)
                 showBanner("Created $relativePath")
             }.onFailure { showBanner("Create failed: ${it.message}") }
+        }
+    }
+
+    fun createFileFromTemplate(relativePath: String, template: FileTemplate) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                if (guard.isProtected(relativePath)) {
+                    showBanner("Cannot create protected file: $relativePath")
+                    return@launch
+                }
+                val file = guard.resolve(relativePath, allowRoot = false)
+                file.parentFile?.mkdirs()
+                val content = template.buildContent(relativePath)
+                com.example.core.storage.AtomicFileWriter.writeAtomic(file, content)
+                refreshWorkspaceData(ws)
+                openFile(relativePath)
+                showBanner("Created $relativePath from ${template.label}")
+            }.onFailure { showBanner("Template create failed: ${it.message}") }
         }
     }
 
@@ -1376,6 +1550,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prompt.deferred.complete(approved)
     }
 
+    fun clearTerminalHistory() {
+        _terminalHistory.value = emptyList()
+    }
+
+    fun runTerminalCommand(rawCommand: String) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) return
+        val ws = activeWorkspace.value
+        val args = parseCommandLine(trimmed)
+        if (args.isEmpty()) return
+        val executable = args.first()
+        val allowed = settings.value.allowedCommands
+        val cwdFile = ws?.let { File(it.rootPath) } ?: app.filesDir
+        val start = System.currentTimeMillis()
+
+        if (executable !in allowed) {
+            val entry = TerminalCommandEntry(
+                id = UUID.randomUUID().toString(),
+                commandLine = trimmed,
+                cwd = cwdFile.name,
+                exitCode = 126,
+                timedOut = false,
+                durationMs = 0L,
+                output = "Blocked: '$executable' is not enabled in Settings → Sandboxed Commands."
+            )
+            _terminalHistory.value = (_terminalHistory.value + entry).takeLast(50)
+            showBanner("Enable '$executable' in Settings → Sandboxed Commands first.")
+            return
+        }
+
+        viewModelScope.launch {
+            val deferred = CompletableDeferred<Boolean>()
+            _pendingCommand.value = PendingCommandPrompt(trimmed, deferred)
+            val approved = deferred.await()
+            if (!approved) {
+                val denied = TerminalCommandEntry(
+                    id = UUID.randomUUID().toString(),
+                    commandLine = trimmed,
+                    cwd = cwdFile.name,
+                    exitCode = -2,
+                    timedOut = false,
+                    durationMs = 0L,
+                    output = "Cancelled by user."
+                )
+                _terminalHistory.value = (_terminalHistory.value + denied).takeLast(50)
+                return@launch
+            }
+            _isRunningTerminalCmd.value = true
+            try {
+                val res = CommandRunner.run(args, cwdFile, allowed, timeoutSeconds = 20)
+                val elapsed = System.currentTimeMillis() - start
+                val entry = res.fold(
+                    onSuccess = { r ->
+                        TerminalCommandEntry(
+                            id = UUID.randomUUID().toString(),
+                            commandLine = trimmed,
+                            cwd = cwdFile.name,
+                            exitCode = r.exitCode,
+                            timedOut = r.timedOut,
+                            durationMs = elapsed,
+                            output = r.output.ifBlank { "(no output)" }
+                        )
+                    },
+                    onFailure = { err ->
+                        TerminalCommandEntry(
+                            id = UUID.randomUUID().toString(),
+                            commandLine = trimmed,
+                            cwd = cwdFile.name,
+                            exitCode = -1,
+                            timedOut = false,
+                            durationMs = elapsed,
+                            output = err.message ?: "Command failed."
+                        )
+                    }
+                )
+                _terminalHistory.value = (_terminalHistory.value + entry).takeLast(50)
+            } finally {
+                _isRunningTerminalCmd.value = false
+            }
+        }
+    }
+
+    private fun parseCommandLine(input: String): List<String> {
+        val tokens = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        for (ch in input) {
+            when {
+                ch == '\'' && !inDouble -> inSingle = !inSingle
+                ch == '"' && !inSingle -> inDouble = !inDouble
+                ch.isWhitespace() && !inSingle && !inDouble -> {
+                    if (cur.isNotEmpty()) {
+                        tokens.add(cur.toString())
+                        cur.clear()
+                    }
+                }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) tokens.add(cur.toString())
+        return tokens
+    }
+
     private fun launchAgentRun(session: TaskSession, ws: Workspace, profile: ProviderProfile) {
         activeAgentJob?.cancel()
         AgentForegroundService.notifyRunning(app, session.title, "Step ${session.stepCount + 1} • ${profile.modelName}")
@@ -1628,5 +1906,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             db.sessionDao().deleteById(sessionId)
             if (_activeSessionId.value == sessionId) _activeSessionId.value = null
         }
+    }
+
+    // --- Snippets, Scratchpad & Enterprise Hub helpers ---
+
+    fun addSnippet(snippet: com.example.enterprise.CodeSnippet) {
+        val next = listOf(snippet) + _snippets.value
+        _snippets.value = next
+        viewModelScope.launch(Dispatchers.IO) { snippetStore.saveSnippets(next) }
+        showBanner("Saved snippet '${snippet.title}'.")
+    }
+
+    fun deleteSnippet(id: String) {
+        val next = _snippets.value.filterNot { it.id == id }
+        _snippets.value = next
+        viewModelScope.launch(Dispatchers.IO) { snippetStore.saveSnippets(next) }
+    }
+
+    fun insertSnippetIntoEditor(code: String) {
+        val current = _openFile.value ?: run {
+            showBanner("Open a file in the Files tab first.")
+            return
+        }
+        val sep = if (current.content.isEmpty() || current.content.endsWith("\n")) "" else "\n\n"
+        updateEditorContent(current.content + sep + code + "\n")
+        showBanner("Inserted snippet into ${current.metadata?.name ?: current.relativePath}.")
+    }
+
+    fun updateScratchpad(updated: com.example.enterprise.ScratchpadTab) {
+        val next = _scratchpads.value.map { if (it.id == updated.id) updated else it }
+        _scratchpads.value = next
+        viewModelScope.launch(Dispatchers.IO) { snippetStore.saveScratchpads(next) }
+    }
+
+    fun addScratchpadTab() {
+        val idx = _scratchpads.value.size + 1
+        val next = _scratchpads.value + com.example.enterprise.ScratchpadTab(title = "Scratch $idx", content = "")
+        _scratchpads.value = next
+        viewModelScope.launch(Dispatchers.IO) { snippetStore.saveScratchpads(next) }
+    }
+
+    fun deleteScratchpadTab(id: String) {
+        if (_scratchpads.value.size <= 1) return
+        val next = _scratchpads.value.filterNot { it.id == id }
+        _scratchpads.value = next
+        viewModelScope.launch(Dispatchers.IO) { snippetStore.saveScratchpads(next) }
+    }
+
+    fun notifyUser(message: String) {
+        showBanner(message)
+    }
+
+    fun launchTaskWithPrompt(prompt: String) {
+        startNewSession(prompt.take(40).ifBlank { "New Task" })
+        sendUserPrompt(prompt)
     }
 }

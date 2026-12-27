@@ -56,6 +56,9 @@ import com.example.core.model.ChangeType
 import com.example.core.model.HunkDecision
 import com.example.core.model.ProposedChange
 import com.example.core.model.ProviderProfile
+import com.example.core.tools.DiffSummaryCalculator
+import com.example.ui.components.ChangedFilesChipRail
+import com.example.ui.components.DiffSummaryBar
 import com.example.ui.components.UnifiedDiffHunkCard
 import com.example.ui.theme.LocalAnvilColors
 
@@ -75,8 +78,13 @@ fun ReviewScreen(
 ) {
     val ext = LocalAnvilColors.current
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var onlyWarnings by remember { mutableStateOf(false) }
     var showReviewerMenu by remember { mutableStateOf(false) }
-    val selected = pendingChanges.find { it.id == selectedId } ?: pendingChanges.firstOrNull()
+    val diffSummary = remember(pendingChanges) { DiffSummaryCalculator.fromProposedChanges(pendingChanges) }
+    val visibleChanges = remember(pendingChanges, onlyWarnings) {
+        if (onlyWarnings) pendingChanges.filter { it.validationWarning != null || it.staleDiskWarning } else pendingChanges
+    }
+    val selected = visibleChanges.find { it.id == selectedId } ?: visibleChanges.firstOrNull()
 
     if (pendingChanges.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -96,12 +104,13 @@ fun ReviewScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         // Bulk actions header + AI Reviewer button
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("${pendingChanges.size} pending", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("${pendingChanges.size} pending", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 Box {
                     FilledTonalButton(
                         onClick = {
@@ -134,9 +143,16 @@ fun ReviewScreen(
                 OutlinedButton(onClick = onRejectAll, modifier = Modifier.testTag("review_reject_all")) {
                     Text("Reject")
                 }
-                Button(onClick = onApproveAll, modifier = Modifier.testTag("review_approve_all")) {
-                    Text("Apply Safe")
+                    Button(onClick = onApproveAll, modifier = Modifier.testTag("review_approve_all")) {
+                        Text("Apply Safe")
+                    }
                 }
+                DiffSummaryBar(
+                    summary = diffSummary,
+                    showWarningFilter = true,
+                    onlyWarnings = onlyWarnings,
+                    onToggleWarningsOnly = { onlyWarnings = !onlyWarnings }
+                )
             }
         }
 
@@ -186,8 +202,9 @@ fun ReviewScreen(
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(pendingChanges, key = { it.id }) { change ->
+                    items(visibleChanges, key = { it.id }) { change ->
                         val isSel = change.id == selected?.id
+                        val fStat = diffSummary.files.find { it.id == change.id }
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -200,7 +217,12 @@ fun ReviewScreen(
                                 .clickable { selectedId = change.id }
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(change.changeType.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text(change.changeType.name.replace('_', ' '), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    if (fStat != null) {
+                                        Text("+${fStat.added} / -${fStat.removed}", style = MaterialTheme.typography.labelSmall, color = ext.diffAddText)
+                                    }
+                                }
                                 Text(change.relativePath, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(change.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                                 if (change.validationWarning != null || change.staleDiskWarning) {
@@ -292,15 +314,20 @@ fun ReviewScreen(
 
             if (twoPane) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    listPane(Modifier.width(280.dp).fillMaxHeight())
+                    listPane(Modifier.width(290.dp).fillMaxHeight())
                     VerticalDivider()
                     detailPane(Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    listPane(Modifier.fillMaxWidth().weight(0.32f))
+                    ChangedFilesChipRail(
+                        files = if (onlyWarnings) diffSummary.files.filter { it.hasWarning } else diffSummary.files,
+                        selectedId = selected?.id,
+                        onSelect = { selectedId = it.id },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
                     HorizontalDivider()
-                    detailPane(Modifier.fillMaxWidth().weight(0.68f))
+                    detailPane(Modifier.fillMaxWidth().weight(1f))
                 }
             }
         }

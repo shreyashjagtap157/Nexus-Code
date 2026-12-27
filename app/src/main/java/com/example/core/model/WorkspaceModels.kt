@@ -177,12 +177,33 @@ enum class ThemeMode(val displayName: String) {
     SYSTEM("System")
 }
 
+enum class ThemeAccent(val displayName: String) {
+    CYAN("Cyan"),
+    EMERALD("Emerald"),
+    AMBER("Amber"),
+    VIOLET("Violet"),
+    ROSE("Rose"),
+    SUNSET("Sunset")
+}
+
+data class ProviderPricingRate(
+    val inputPerMillionUsd: Double = 0.0,
+    val outputPerMillionUsd: Double = 0.0
+)
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeAccent: ThemeAccent = ThemeAccent.CYAN,
     val dynamicColor: Boolean = false,
     val highContrast: Boolean = false,
     val editorFontSizeSp: Int = 13,
     val editorSoftWrap: Boolean = false,
+    val showMinimap: Boolean = false,
+    val zenMode: Boolean = false,
+    val ephemeralMode: Boolean = false,
+    val fontScalePercent: Int = 100,
+    val activePersonaId: String = "generalist",
+    val rbacRole: String = "DEVELOPER",
     val defaultApprovalMode: ApprovalMode = ApprovalMode.ASK_EVERY_TIME,
     val defaultLimits: TaskLimits = TaskLimits(),
     val allowedCommands: Set<String> = emptySet(),
@@ -194,7 +215,8 @@ data class AppSettings(
     val allowCleartextLocalHosts: Boolean = true,
     val defaultProviderId: String? = null,
     val maxExportFileBytes: Int = 32_768,
-    val includeLargeFilesInExport: Boolean = false
+    val includeLargeFilesInExport: Boolean = false,
+    val pricingRates: Map<String, ProviderPricingRate> = emptyMap()
 ) {
     companion object {
         val defaultProtectedPaths = listOf(

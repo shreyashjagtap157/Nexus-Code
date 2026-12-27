@@ -174,6 +174,7 @@ private val AnvilShapes = Shapes(
 @Composable
 fun AnvilCodeTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
+    themeAccent: com.example.core.model.ThemeAccent = com.example.core.model.ThemeAccent.CYAN,
     dynamicColor: Boolean = false,
     highContrast: Boolean = false,
     content: @Composable () -> Unit
@@ -184,15 +185,24 @@ fun AnvilCodeTheme(
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
 
+    val (accentDark, accentContainerDark, accentLight, accentContainerLight) = when (themeAccent) {
+        com.example.core.model.ThemeAccent.CYAN -> arrayOf(CyanPrimary, CyanContainerDark, CyanPrimaryDark, CyanContainerLight)
+        com.example.core.model.ThemeAccent.EMERALD -> arrayOf(Color(0xFF34D399), Color(0xFF064E3B), Color(0xFF047857), Color(0xFFD1FAE5))
+        com.example.core.model.ThemeAccent.AMBER -> arrayOf(Color(0xFFFBBF24), Color(0xFF451A03), Color(0xFFB45309), Color(0xFFFEF3C7))
+        com.example.core.model.ThemeAccent.VIOLET -> arrayOf(Color(0xFFA78BFA), Color(0xFF2E1065), Color(0xFF6D28D9), Color(0xFFEDE9FE))
+        com.example.core.model.ThemeAccent.ROSE -> arrayOf(Color(0xFFFB7185), Color(0xFF4C0519), Color(0xFFBE123C), Color(0xFFFFE4E6))
+        com.example.core.model.ThemeAccent.SUNSET -> arrayOf(Color(0xFFFB923C), Color(0xFF431407), Color(0xFFC2410C), Color(0xFFFFEDD5))
+    }
+
     val colorScheme = when {
-        highContrast && isDark -> HighContrastDarkScheme
-        highContrast && !isDark -> HighContrastLightScheme
+        highContrast && isDark -> HighContrastDarkScheme.copy(primary = accentDark)
+        highContrast && !isDark -> HighContrastLightScheme.copy(primary = accentLight)
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val ctx = LocalContext.current
             if (isDark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         }
-        isDark -> DarkColorScheme
-        else -> LightColorScheme
+        isDark -> DarkColorScheme.copy(primary = accentDark, primaryContainer = accentContainerDark)
+        else -> LightColorScheme.copy(primary = accentLight, primaryContainer = accentContainerLight)
     }
 
     val extended = if (isDark) DarkExtended else LightExtended
