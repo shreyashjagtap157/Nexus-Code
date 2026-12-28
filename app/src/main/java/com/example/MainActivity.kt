@@ -9,6 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -19,12 +22,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
@@ -39,7 +43,6 @@ import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
@@ -49,16 +52,20 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -90,16 +97,21 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.model.SessionStatus
 import com.example.core.model.ThemeMode
+import com.example.enterprise.CodeSnippet
 import com.example.ui.MainViewModel
 import com.example.ui.components.CommandAction
 import com.example.ui.components.DiagnosticsReportDialog
+import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.components.GlassThemeDialog
 import com.example.ui.components.KeyboardShortcutsDialog
 import com.example.ui.components.MoreToolsSheet
 import com.example.ui.components.OfflineBanner
+import com.example.ui.components.PillNavItem
 import com.example.ui.components.ProjectInstructionsDialog
 import com.example.ui.components.QuickOpenPaletteDialog
 import com.example.ui.components.StudioStatusBar
 import com.example.ui.components.TerminalDrawer
+import com.example.ui.components.TestRunnerPanel
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.EnterpriseScreen
 import com.example.ui.screens.FilesScreen
@@ -192,6 +204,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
     val exportedPreview by vm.exportedPreview.collectAsStateWithLifecycle()
     val snippets by vm.snippets.collectAsStateWithLifecycle()
     val scratchpads by vm.scratchpads.collectAsStateWithLifecycle()
+    val vaultState by vm.vaultState.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -202,6 +215,9 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
     var showProjectRules by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showTerminalDrawer by remember { mutableStateOf(false) }
+    var showGlassThemeDialog by remember { mutableStateOf(false) }
+    var showTestRunnerSheet by remember { mutableStateOf(false) }
+    var providersInitialTab by remember { mutableStateOf(0) }
 
     val context = LocalContext.current
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -214,8 +230,22 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
 
     LaunchedEffect(bannerMessage) {
         bannerMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            val supportsUndo = !msg.contains("undo", ignoreCase = true) &&
+                !msg.contains("reverted", ignoreCase = true) &&
+                (msg.contains("applied", ignoreCase = true) ||
+                    msg.contains("deleted", ignoreCase = true) ||
+                    msg.contains("renamed", ignoreCase = true) ||
+                    msg.contains("moved", ignoreCase = true)) &&
+                journalEntries.isNotEmpty()
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = if (supportsUndo) "Undo" else null,
+                duration = if (supportsUndo) SnackbarDuration.Long else SnackbarDuration.Short
+            )
             vm.clearBanner()
+            if (result == SnackbarResult.ActionPerformed && supportsUndo) {
+                vm.undoLastChange()
+            }
         }
     }
 
@@ -241,10 +271,11 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
             add(CommandAction("nav_home", "Navigate", "Home Studio", shortcut = "Ctrl+1", icon = Icons.Outlined.Home) { navigateTo(AppRoutes.HOME) })
             add(CommandAction("nav_task", "Navigate", "Task Timeline (Agent / Council / Arena)", shortcut = "Ctrl+2", icon = Icons.Outlined.AutoAwesome) { navigateTo(AppRoutes.TASK) })
             add(CommandAction("nav_files", "Navigate", "Files, Grep & Symbols", shortcut = "Ctrl+3", icon = Icons.Outlined.Folder) { navigateTo(AppRoutes.FILES) })
-            add(CommandAction("nav_review", "Navigate", "Review Pending Diffs", shortcut = "Ctrl+4", icon = Icons.Outlined.FactCheck) { navigateTo(AppRoutes.REVIEW) })
+            add(CommandAction("nav_review", "Navigate", "Review Pending Diffs", shortcut = "Ctrl+4", icon = Icons.AutoMirrored.Outlined.FactCheck) { navigateTo(AppRoutes.REVIEW) })
             add(CommandAction("nav_git", "Navigate", "Git VCS Console", icon = Icons.Outlined.Code) { navigateTo(AppRoutes.GIT) })
             add(CommandAction("nav_journal", "Navigate", "Change Journal & Undo", icon = Icons.Outlined.History) { navigateTo(AppRoutes.JOURNAL) })
-            add(CommandAction("nav_providers", "Navigate", "LLM Providers & Diagnostics", icon = Icons.Outlined.Hub) { navigateTo(AppRoutes.PROVIDERS) })
+            add(CommandAction("nav_providers", "Navigate", "LLM Providers & Diagnostics", icon = Icons.Outlined.Hub) { providersInitialTab = 0; navigateTo(AppRoutes.PROVIDERS) })
+            add(CommandAction("nav_vault", "Security", "Open Encrypted API Key Vault", "Key rotation, health pings & quota sparklines", icon = Icons.Outlined.Verified) { providersInitialTab = 1; navigateTo(AppRoutes.PROVIDERS) })
             add(CommandAction("nav_analytics", "Navigate", "Session Analytics & Cost", icon = Icons.Outlined.Analytics) { navigateTo(AppRoutes.ANALYTICS) })
             add(CommandAction("nav_enterprise", "Navigate", "Enterprise Hub (112 Subsystems & CI)", icon = Icons.Outlined.Verified) { navigateTo(AppRoutes.ENTERPRISE) })
             add(CommandAction("nav_snippets", "Navigate", "Code Snippets & Scratchpad", icon = Icons.Outlined.Description) { navigateTo(AppRoutes.SNIPPETS) })
@@ -252,6 +283,9 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
 
             add(CommandAction("act_terminal", "Utilities", "Open Sandboxed Terminal", icon = Icons.Outlined.Terminal) {
                 showTerminalDrawer = true
+            })
+            add(CommandAction("act_test_runner", "Utilities", "Open Interactive Test Runner", "Live logs, stack traces & failure reruns", icon = Icons.Outlined.Verified) {
+                showTestRunnerSheet = true
             })
             add(CommandAction("act_new_task", "Task", "Start New Coding Task", icon = Icons.Rounded.AutoAwesome) {
                 vm.startNewSession(); navigateTo(AppRoutes.TASK)
@@ -273,6 +307,9 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
             })
             add(CommandAction("act_contrast", "Appearance", "Toggle High Contrast", "Current: ${if (settings.highContrast) "On" else "Off"}", icon = Icons.Outlined.Contrast) {
                 vm.updateSettings { it.copy(highContrast = !it.highContrast) }
+            })
+            add(CommandAction("act_glass_theme", "Appearance", "Customize Spatial Glass Theme", "Blur, obsidian tint & hairline accent", icon = Icons.Outlined.Palette) {
+                showGlassThemeDialog = true
             })
             add(CommandAction("act_shortcuts", "Help", "Keyboard Shortcuts", icon = Icons.Outlined.Keyboard) {
                 showShortcuts = true
@@ -305,7 +342,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
             NavDestination(AppRoutes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home, "nav_home"),
             NavDestination(AppRoutes.TASK, "Task", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_task"),
             NavDestination(AppRoutes.FILES, "Files", Icons.Rounded.Folder, Icons.Outlined.Folder, "nav_files"),
-            NavDestination(AppRoutes.REVIEW, "Review", Icons.Rounded.FactCheck, Icons.Outlined.FactCheck, "nav_review")
+            NavDestination(AppRoutes.REVIEW, "Review", Icons.AutoMirrored.Rounded.FactCheck, Icons.AutoMirrored.Outlined.FactCheck, "nav_review")
         )
     }
 
@@ -331,10 +368,29 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
         themeMode = settings.themeMode,
         themeAccent = settings.themeAccent,
         dynamicColor = settings.dynamicColor,
-        highContrast = settings.highContrast
+        highContrast = settings.highContrast,
+        stylePreset = settings.stylePreset,
+        glassTheme = settings.glassTheme
     ) {
         if (showShortcuts) {
             KeyboardShortcutsDialog(onDismiss = { showShortcuts = false })
+        }
+        if (showGlassThemeDialog) {
+            GlassThemeDialog(
+                initialThemeMode = settings.themeMode,
+                initialStylePreset = settings.stylePreset,
+                initialConfig = settings.glassTheme,
+                onApply = { mode, preset, glass ->
+                    vm.updateSettings {
+                        it.copy(
+                            themeMode = mode,
+                            stylePreset = preset,
+                            glassTheme = glass
+                        )
+                    }
+                },
+                onDismiss = { showGlassThemeDialog = false }
+            )
         }
         if (showCommandPalette) {
             QuickOpenPaletteDialog(
@@ -382,6 +438,33 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 onOpenSettings = { navigateTo(AppRoutes.SETTINGS) },
                 onDismiss = { showTerminalDrawer = false }
             )
+        }
+        if (showTestRunnerSheet) {
+            val testSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showTestRunnerSheet = false },
+                sheetState = testSheetState
+            ) {
+                TestRunnerPanel(
+                    workspaceRoot = activeWorkspace?.rootPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) },
+                    allowedCommands = settings.allowedCommands,
+                    deviceBinaries = deviceBinaries,
+                    onJumpToLocation = { path, line ->
+                        showTestRunnerSheet = false
+                        if (path != activeWorkspace?.name) {
+                            vm.openFile(path, line)
+                            navigateTo(AppRoutes.FILES)
+                        }
+                    },
+                    onAskAgentToFix = { prompt ->
+                        showTestRunnerSheet = false
+                        vm.launchTaskWithPrompt(prompt)
+                        navigateTo(AppRoutes.TASK)
+                    },
+                    onClose = { showTestRunnerSheet = false },
+                    modifier = Modifier.height(580.dp)
+                )
+            }
         }
         if (showProjectRules) {
             ProjectInstructionsDialog(
@@ -437,50 +520,72 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    if (!settings.zenMode) TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                        title = {
-                            Text(
-                                text = when (currentRoute) {
-                                    AppRoutes.HOME -> "Anvil Code"
-                                    AppRoutes.TASK -> activeSession?.title ?: "Task"
-                                    AppRoutes.FILES -> "Files"
-                                    AppRoutes.REVIEW -> "Review"
-                                    AppRoutes.JOURNAL -> "Change Journal"
-                                    AppRoutes.GIT -> "Git"
-                                    AppRoutes.PROVIDERS -> "Providers"
-                                    AppRoutes.ENTERPRISE -> "Enterprise Hub"
-                                    AppRoutes.SNIPPETS -> "Snippets"
-                                    AppRoutes.ANALYTICS -> "Analytics"
-                                    AppRoutes.SETTINGS -> "Settings"
-                                    else -> "Anvil Code"
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        actions = {
-                            IconButton(
-                                onClick = { showCommandPalette = true },
-                                modifier = Modifier.testTag("topbar_command_palette")
-                            ) {
-                                Icon(Icons.Outlined.Search, contentDescription = "Quick Open (Ctrl+K)")
+                    if (!settings.zenMode) Column {
+                        TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                            title = {
+                                val subtitle = buildString {
+                                    activeWorkspace?.name?.takeIf { it.isNotBlank() }?.let { append(it) }
+                                    if (activeWorkspace?.isGitRepo == true) {
+                                        val branch = gitState.status?.branch ?: "git"
+                                        if (isNotEmpty()) append(" • ")
+                                        append(branch)
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = when (currentRoute) {
+                                            AppRoutes.HOME -> "Anvil Code"
+                                            AppRoutes.TASK -> activeSession?.title ?: "Task"
+                                            AppRoutes.FILES -> "Files"
+                                            AppRoutes.REVIEW -> "Review"
+                                            AppRoutes.JOURNAL -> "Change Journal"
+                                            AppRoutes.GIT -> "Git"
+                                            AppRoutes.PROVIDERS -> "Providers"
+                                            AppRoutes.ENTERPRISE -> "Enterprise Hub"
+                                            AppRoutes.SNIPPETS -> "Snippets"
+                                            AppRoutes.ANALYTICS -> "Analytics"
+                                            AppRoutes.SETTINGS -> "Settings"
+                                            else -> "Anvil Code"
+                                        },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (subtitle.isNotEmpty() && currentRoute != AppRoutes.HOME) {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            },
+                            actions = {
+                                IconButton(
+                                    onClick = { showCommandPalette = true },
+                                    modifier = Modifier.testTag("topbar_command_palette")
+                                ) {
+                                    Icon(Icons.Outlined.Search, contentDescription = "Quick Open (Ctrl+K)")
+                                }
+                                IconButton(
+                                    onClick = { showTerminalDrawer = true },
+                                    modifier = Modifier.testTag("topbar_terminal")
+                                ) {
+                                    Icon(Icons.Outlined.Terminal, contentDescription = "Open sandboxed terminal")
+                                }
+                                IconButton(
+                                    onClick = { navigateTo(AppRoutes.SETTINGS) },
+                                    modifier = Modifier.testTag("topbar_settings")
+                                ) {
+                                    Icon(Icons.Outlined.Settings, contentDescription = "Open settings")
+                                }
                             }
-                            IconButton(
-                                onClick = { showTerminalDrawer = true },
-                                modifier = Modifier.testTag("topbar_terminal")
-                            ) {
-                                Icon(Icons.Outlined.Terminal, contentDescription = "Open sandboxed terminal")
-                            }
-                            IconButton(
-                                onClick = { navigateTo(AppRoutes.SETTINGS) },
-                                modifier = Modifier.testTag("topbar_settings")
-                            ) {
-                                Icon(Icons.Outlined.Settings, contentDescription = "Open settings")
-                            }
-                        }
-                    )
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
                 },
                 bottomBar = {
                     if (!useRail && !settings.zenMode) {
@@ -498,38 +603,30 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                 onProviderClick = { navigateTo(AppRoutes.PROVIDERS) },
                                 onReviewClick = { navigateTo(AppRoutes.REVIEW) }
                             )
-                            NavigationBar {
-                                primaryDestinations.forEach { dest ->
-                                    val selected = currentRoute == dest.route
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { navigateTo(dest.route) },
-                                        icon = {
-                                            if (dest.route == AppRoutes.REVIEW && pendingChanges.isNotEmpty()) {
-                                                BadgedBox(badge = { Badge { Text("${pendingChanges.size}") } }) {
-                                                    Icon(if (selected) dest.selectedIcon else dest.unselectedIcon, contentDescription = dest.label)
-                                                }
-                                            } else {
-                                                Icon(if (selected) dest.selectedIcon else dest.unselectedIcon, contentDescription = dest.label)
-                                            }
-                                        },
-                                        label = { Text(dest.label, maxLines = 1) },
-                                        modifier = Modifier.testTag(dest.testTag)
-                                    )
-                                }
-                                NavigationBarItem(
-                                    selected = isSecondaryRoute || showMoreSheet,
-                                    onClick = { showMoreSheet = true },
-                                    icon = {
-                                        Icon(
-                                            if (isSecondaryRoute || showMoreSheet) Icons.Rounded.MoreHoriz else Icons.Outlined.MoreHoriz,
-                                            contentDescription = "More tools"
-                                        )
-                                    },
-                                    label = { Text("More", maxLines = 1) },
-                                    modifier = Modifier.testTag("nav_more")
+                            val pillItems = primaryDestinations.map { dest ->
+                                PillNavItem(
+                                    route = dest.route,
+                                    label = dest.label,
+                                    selectedIcon = dest.selectedIcon,
+                                    unselectedIcon = dest.unselectedIcon,
+                                    testTag = dest.testTag,
+                                    badgeCount = if (dest.route == AppRoutes.REVIEW) pendingChanges.size else 0
                                 )
-                            }
+                            } + PillNavItem(
+                                route = "__more__",
+                                label = "More",
+                                selectedIcon = Icons.Rounded.MoreHoriz,
+                                unselectedIcon = Icons.Outlined.MoreHoriz,
+                                testTag = "nav_more"
+                            )
+                            FloatingPillNavBar(
+                                items = pillItems,
+                                selectedRoute = if (isSecondaryRoute || showMoreSheet) "__more__" else currentRoute,
+                                onSelect = { item ->
+                                    if (item.route == "__more__") showMoreSheet = true
+                                    else navigateTo(item.route)
+                                }
+                            )
                         }
                     }
                 }
@@ -563,9 +660,23 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                     }
 
                     Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        if (!isOnline) OfflineBanner()
+                        if (!isOnline) {
+                            OfflineBanner(
+                                onOpenAst = { navigateTo(AppRoutes.ENTERPRISE) },
+                                onOpenRag = { navigateTo(AppRoutes.ENTERPRISE) },
+                                onOpenSnippets = { navigateTo(AppRoutes.SNIPPETS) },
+                                onOpenGit = { navigateTo(AppRoutes.GIT) }
+                            )
+                        }
                         Box(modifier = Modifier.weight(1f)) {
-                            NavHost(navController = navController, startDestination = AppRoutes.HOME) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = AppRoutes.HOME,
+                                enterTransition = { fadeIn(animationSpec = tween(180)) },
+                                exitTransition = { fadeOut(animationSpec = tween(140)) },
+                                popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                                popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                            ) {
                                 composable(AppRoutes.HOME) {
                                     HomeScreen(
                                         workspaces = workspaces,
@@ -610,6 +721,8 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         streamingReasoning = streamingReasoning,
                                         pendingReviewCount = pendingChanges.size,
                                         pendingCommand = pendingCommand,
+                                        activePersonaId = settings.activePersonaId,
+                                        onSelectPersona = { pid -> vm.updateSettings { it.copy(activePersonaId = pid) } },
                                         onSendPrompt = { vm.sendUserPrompt(it) },
                                         onRunCouncil = { a, c, g -> vm.runCouncilTask(a, c, g) },
                                         onRunArena = { ids, p -> vm.runArenaCompare(ids, p) },
@@ -645,6 +758,37 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         isSearchingWorkspace = isSearchingWorkspace,
                                         trashItems = trashItems,
                                         settings = settings,
+                                        snippets = snippets,
+                                        deviceBinaries = deviceBinaries,
+                                        sandboxCacheDir = context.cacheDir,
+                                        onInsertSnippet = { vm.insertSnippetIntoEditor(it) },
+                                        onRefactorWithAgent = { prompt ->
+                                            vm.launchTaskWithPrompt(prompt)
+                                            navigateTo(AppRoutes.TASK)
+                                        },
+                                        onSaveTestSnippet = { title, code ->
+                                            vm.addSnippet(
+                                                CodeSnippet(
+                                                    title = title,
+                                                    language = "kotlin",
+                                                    category = "Tests",
+                                                    content = code
+                                                )
+                                            )
+                                            vm.notifyUser("Saved test skeleton '$title' to Snippets.")
+                                        },
+                                        onSaveReplSnippet = { title, lang, code ->
+                                            vm.addSnippet(
+                                                CodeSnippet(
+                                                    title = title,
+                                                    language = lang,
+                                                    category = "REPL",
+                                                    content = code
+                                                )
+                                            )
+                                            vm.notifyUser("Saved REPL snippet '$title' to Snippets.")
+                                        },
+                                        onOpenSettings = { navigateTo(AppRoutes.SETTINGS) },
                                         onToggleDir = { vm.toggleDirectory(it) },
                                         onOpenFile = { path, line -> vm.openFile(path, line) },
                                         onSwitchTab = { vm.switchTab(it) },
@@ -728,7 +872,25 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onTestConnection = { p, k -> vm.testProviderConnection(p, k) },
                                         onFetchModels = { p, k -> vm.fetchProviderModels(p, k) },
                                         onRunLiveDiagnostics = { p, k -> vm.runLiveProviderDiagnostics(p, k) },
-                                        onRunOfflineSelfTest = { vm.runOfflineAdapterSelfTest() }
+                                        onRunOfflineSelfTest = { vm.runOfflineAdapterSelfTest() },
+                                        vaultCredentials = vaultState.credentials,
+                                        vaultPolicies = vaultState.policies,
+                                        vaultAuditLog = vaultState.auditLog,
+                                        isPingingAllVault = vaultState.isPingingAll,
+                                        initialTab = providersInitialTab,
+                                        onRefreshVault = { vm.refreshVaultState() },
+                                        onAddVaultKey = { pid, label, key, quota, active ->
+                                            vm.addVaultCredential(pid, label, key, quota, active)
+                                        },
+                                        onRotateVaultKey = { pid, label, key, retire ->
+                                            vm.rotateVaultKey(pid, label, key, retire)
+                                        },
+                                        onPromoteVaultKey = { pid, kid -> vm.promoteVaultCredential(pid, kid) },
+                                        onRevokeVaultKey = { pid, kid -> vm.revokeVaultCredential(pid, kid) },
+                                        onUpdateVaultPolicy = { pid, policy -> vm.updateVaultPolicy(pid, policy) },
+                                        onUpdateVaultQuota = { kid, quota -> vm.updateVaultQuota(kid, quota) },
+                                        onPingVaultKey = { prov, kid -> vm.pingVaultCredential(prov, kid) },
+                                        onPingAllVault = { vm.pingAllVaultCredentials() }
                                     )
                                 }
                                 composable(AppRoutes.ANALYTICS) {
@@ -781,7 +943,8 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onExportMarkdown = { vm.exportActiveSession(asJson = false) },
                                         onExportJson = { vm.exportActiveSession(asJson = true) },
                                         onDismissExport = { vm.clearExportPreview() },
-                                        onOpenShortcuts = { showShortcuts = true }
+                                        onOpenShortcuts = { showShortcuts = true },
+                                        onOpenGlassThemeDialog = { showGlassThemeDialog = true }
                                     )
                                 }
                             }

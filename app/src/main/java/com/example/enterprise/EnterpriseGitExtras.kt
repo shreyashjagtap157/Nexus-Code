@@ -211,6 +211,72 @@ object EnterpriseGitExtras {
         return blocks
     }
 
+    enum class ConflictResolution { OURS, THEIRS, BOTH }
+
+    /** Resolve the Nth conflict marker block inside file content cleanly. */
+    fun resolveMergeConflictBlock(
+        content: String,
+        targetBlockIndex: Int,
+        resolution: ConflictResolution
+    ): String {
+        val lines = content.lines()
+        val out = mutableListOf<String>()
+        var i = 0
+        var blockIdx = 0
+        while (i < lines.size) {
+            if (lines[i].startsWith("<<<<<<<")) {
+                val ours = mutableListOf<String>()
+                val theirs = mutableListOf<String>()
+                val raw = mutableListOf(lines[i])
+                var inTheirs = false
+                i++
+                while (i < lines.size && !lines[i].startsWith(">>>>>>>")) {
+                    raw.add(lines[i])
+                    if (lines[i].startsWith("=======")) inTheirs = true
+                    else if (inTheirs) theirs.add(lines[i])
+                    else ours.add(lines[i])
+                    i++
+                }
+                if (i < lines.size) raw.add(lines[i])
+                if (blockIdx == targetBlockIndex) {
+                    when (resolution) {
+                        ConflictResolution.OURS -> out.addAll(ours)
+                        ConflictResolution.THEIRS -> out.addAll(theirs)
+                        ConflictResolution.BOTH -> {
+                            out.addAll(ours)
+                            out.addAll(theirs)
+                        }
+                    }
+                } else {
+                    out.addAll(raw)
+                }
+                blockIdx++
+            } else {
+                out.add(lines[i])
+            }
+            i++
+        }
+        return out.joinToString("\n")
+    }
+
+    /** Scan repository working tree for files containing Git conflict markers. */
+    fun scanWorkspaceConflicts(repoDir: File, maxFiles: Int = 80): List<MergeConflictBlock> {
+        val skip = setOf(".git", "build", ".gradle", "node_modules")
+        val results = mutableListOf<MergeConflictBlock>()
+        repoDir.walkTopDown()
+            .onEnter { it.name !in skip }
+            .filter { it.isFile && it.length() <= 300_000L }
+            .take(maxFiles)
+            .forEach { file ->
+                val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+                if (text.contains("<<<<<<<") && text.contains("=======") && text.contains(">>>>>>>")) {
+                    val rel = file.relativeTo(repoDir).path.replace('\\', '/')
+                    results.addAll(extractMergeConflicts(text, rel))
+                }
+            }
+        return results
+    }
+
     /** Feature 70: Conventional-commit release note & changelog generator. */
     fun generateReleaseNotes(repoDir: File, versionLabel: String = "Unreleased", maxCommits: Int = 50): String {
         val nodes = buildCommitDag(repoDir, maxCommits)

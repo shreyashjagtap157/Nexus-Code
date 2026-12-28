@@ -247,13 +247,13 @@ class ProviderIntegrationTest {
         ).collect { ev ->
             if (ev is ProviderStreamEvent.Completed) final = ev.turn
         }
-        assertNotNull(final)
-        assertEquals("Done.", final!!.text)
-        assertTrue(final!!.reasoningText.contains("Thinking"))
-        assertEquals(1, final!!.toolCalls.size)
-        assertEquals("read_file", final!!.toolCalls[0].name)
-        assertEquals("""{"path":"Main.kt"}""", final!!.toolCalls[0].argumentsJson)
-        assertEquals(23, final!!.usage.totalTokens)
+        val turn = requireNotNull(final)
+        assertEquals("Done.", turn.text)
+        assertTrue(turn.reasoningText.contains("Thinking"))
+        assertEquals(1, turn.toolCalls.size)
+        assertEquals("read_file", turn.toolCalls[0].name)
+        assertEquals("""{"path":"Main.kt"}""", turn.toolCalls[0].argumentsJson)
+        assertEquals(23, turn.usage.totalTokens)
         assertEquals("Bearer tok-123", capturedHeaders.last()["authorization"]?.first())
     }
 
@@ -284,11 +284,11 @@ class ProviderIntegrationTest {
             )
         ).collect { if (it is ProviderStreamEvent.Completed) final = it.turn }
 
-        assertNotNull(final)
-        assertEquals("Hi there", final!!.text)
-        assertEquals("resp_99", final!!.responseId)
-        assertEquals("list_dir", final!!.toolCalls.first().name)
-        assertEquals(21, final!!.usage.totalTokens)
+        val turn = requireNotNull(final)
+        assertEquals("Hi there", turn.text)
+        assertEquals("resp_99", turn.responseId)
+        assertEquals("list_dir", turn.toolCalls.first().name)
+        assertEquals(21, turn.usage.totalTokens)
         assertTrue(capturedBodies.last().contains("\"previous_response_id\":\"resp_prev\""))
     }
 
@@ -315,12 +315,12 @@ class ProviderIntegrationTest {
             )
         ).collect { if (it is ProviderStreamEvent.Completed) final = it.turn }
 
-        assertNotNull(final)
-        assertEquals("Patch ready", final!!.text)
-        assertEquals("Analyze", final!!.reasoningText)
-        assertEquals("sig_abc", final!!.thinkingBlocks.firstOrNull()?.signature)
-        assertEquals("grep", final!!.toolCalls.first().name)
-        assertEquals(29, final!!.usage.totalTokens)
+        val turn = requireNotNull(final)
+        assertEquals("Patch ready", turn.text)
+        assertEquals("Analyze", turn.reasoningText)
+        assertEquals("sig_abc", turn.thinkingBlocks.firstOrNull()?.signature)
+        assertEquals("grep", turn.toolCalls.first().name)
+        assertEquals(29, turn.usage.totalTokens)
         assertEquals("ant-secret", capturedHeaders.last()["x-api-key"]?.first())
         assertTrue(capturedHeaders.last().containsKey("anthropic-version"))
     }
@@ -348,10 +348,10 @@ class ProviderIntegrationTest {
             )
         ).collect { if (it is ProviderStreamEvent.Completed) final = it.turn }
 
-        assertNotNull(final)
-        assertEquals("Gemini OK", final!!.text)
-        assertEquals("find_files", final!!.toolCalls.first().name)
-        assertEquals(17, final!!.usage.totalTokens)
+        val turn = requireNotNull(final)
+        assertEquals("Gemini OK", turn.text)
+        assertEquals("find_files", turn.toolCalls.first().name)
+        assertEquals(17, turn.usage.totalTokens)
         assertEquals("gem-key", capturedHeaders.last()["x-goog-api-key"]?.first())
     }
 

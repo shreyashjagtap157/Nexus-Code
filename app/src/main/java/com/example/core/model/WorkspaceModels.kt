@@ -186,14 +186,97 @@ enum class ThemeAccent(val displayName: String) {
     SUNSET("Sunset")
 }
 
+enum class UiStylePreset(val displayName: String, val subtitle: String) {
+    OBSIDIAN_GLASS("Obsidian Glass", "Frosted layers & crisp hairlines"),
+    SWISS_MONO("Swiss Mono", "Sharp architectural monochrome grid"),
+    EXPRESSIVE_FLUID("Expressive Fluid", "Bold M3 pills & lively depth"),
+    TACTICAL_HUD("Tactical HUD", "Cyber-industrial micro-accents")
+}
+
 data class ProviderPricingRate(
     val inputPerMillionUsd: Double = 0.0,
     val outputPerMillionUsd: Double = 0.0
 )
 
+/**
+ * Dynamic spatial glassmorphic theme configuration (persisted in DataStore).
+ * Uses pure-Kotlin hex parsing so validation & clamping are JVM-testable.
+ */
+data class GlassThemeConfig(
+    val blurIntensityDp: Int = 16,
+    val obsidianTintHex: String = DEFAULT_OBSIDIAN_TINT_HEX,
+    val obsidianTintOpacity: Int = 86,
+    val hairlineAccentHex: String? = null,
+    val hairlineOpacity: Int = 65,
+    val hairlineWidthDp: Float = 1.0f
+) {
+    fun normalized(): GlassThemeConfig = copy(
+        blurIntensityDp = blurIntensityDp.coerceIn(0, 32),
+        obsidianTintHex = normalizeHexColor(obsidianTintHex) ?: DEFAULT_OBSIDIAN_TINT_HEX,
+        obsidianTintOpacity = obsidianTintOpacity.coerceIn(35, 98),
+        hairlineAccentHex = hairlineAccentHex?.let { normalizeHexColor(it) },
+        hairlineOpacity = hairlineOpacity.coerceIn(10, 100),
+        hairlineWidthDp = hairlineWidthDp.coerceIn(0.5f, 2.5f)
+    )
+
+    companion object {
+        const val DEFAULT_OBSIDIAN_TINT_HEX = "#0B1224"
+        val Default = GlassThemeConfig()
+
+        val obsidianTintPresets = listOf(
+            "Obsidian" to "#0B1224",
+            "Void" to "#05070D",
+            "Midnight" to "#0F172A",
+            "Graphite" to "#111827",
+            "Abyss" to "#071318",
+            "Cosmic" to "#160D21"
+        )
+
+        val hairlineAccentPresets = listOf(
+            "Cyan" to "#38BDF8",
+            "Emerald" to "#34D399",
+            "Amber" to "#FBBF24",
+            "Violet" to "#A78BFA",
+            "Rose" to "#FB7185",
+            "Sunset" to "#FB923C",
+            "Ice" to "#E2E8F0",
+            "Matrix" to "#4ADE80"
+        )
+
+        /**
+         * Normalizes `#RGB`, `#RRGGBB`, or `#AARRGGBB` (with or without leading `#`)
+         * into canonical uppercase `#RRGGBB`, or returns null if invalid.
+         */
+        fun normalizeHexColor(raw: String?): String? {
+            val cleaned = raw?.trim()?.removePrefix("#")?.uppercase() ?: return null
+            val isHex = cleaned.all { it in "0123456789ABCDEF" }
+            if (!isHex) return null
+            return when (cleaned.length) {
+                3 -> "#" + buildString {
+                    cleaned.forEach { ch -> append(ch).append(ch) }
+                }
+                6 -> "#$cleaned"
+                8 -> "#${cleaned.substring(2)}"
+                else -> null
+            }
+        }
+
+        /**
+         * Parses a hex color string to an opaque ARGB Long (`0xFFRRGGBB`), or null if invalid.
+         */
+        fun parseArgbLong(raw: String?): Long? {
+            val normalized = normalizeHexColor(raw) ?: return null
+            val rgb = normalized.removePrefix("#").toLongOrNull(16) ?: return null
+            return 0xFF000000L or rgb
+        }
+    }
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val themeAccent: ThemeAccent = ThemeAccent.CYAN,
+    val stylePreset: UiStylePreset = UiStylePreset.OBSIDIAN_GLASS,
+    val glassTheme: GlassThemeConfig = GlassThemeConfig.Default,
     val dynamicColor: Boolean = false,
     val highContrast: Boolean = false,
     val editorFontSizeSp: Int = 13,

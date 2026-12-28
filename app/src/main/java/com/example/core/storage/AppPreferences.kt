@@ -3,16 +3,19 @@ package com.example.core.storage
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.model.AppSettings
 import com.example.core.model.ApprovalMode
+import com.example.core.model.GlassThemeConfig
 import com.example.core.model.ProviderPricingRate
 import com.example.core.model.TaskLimits
 import com.example.core.model.ThemeAccent
 import com.example.core.model.ThemeMode
+import com.example.core.model.UiStylePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -24,6 +27,13 @@ class AppPreferences(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_ACCENT = stringPreferencesKey("theme_accent")
+        val STYLE_PRESET = stringPreferencesKey("style_preset")
+        val GLASS_BLUR_DP = intPreferencesKey("glass_blur_dp")
+        val OBSIDIAN_TINT_HEX = stringPreferencesKey("obsidian_tint_hex")
+        val OBSIDIAN_TINT_OPACITY = intPreferencesKey("obsidian_tint_opacity")
+        val HAIRLINE_ACCENT_HEX = stringPreferencesKey("hairline_accent_hex")
+        val HAIRLINE_OPACITY = intPreferencesKey("hairline_opacity")
+        val HAIRLINE_WIDTH_DP = floatPreferencesKey("hairline_width_dp")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
         val EDITOR_FONT_SIZE = intPreferencesKey("editor_font_size")
@@ -58,6 +68,15 @@ class AppPreferences(private val context: Context) {
         AppSettings(
             themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
             themeAccent = p[Keys.THEME_ACCENT]?.let { runCatching { ThemeAccent.valueOf(it) }.getOrNull() } ?: ThemeAccent.CYAN,
+            stylePreset = p[Keys.STYLE_PRESET]?.let { runCatching { UiStylePreset.valueOf(it) }.getOrNull() } ?: UiStylePreset.OBSIDIAN_GLASS,
+            glassTheme = GlassThemeConfig(
+                blurIntensityDp = p[Keys.GLASS_BLUR_DP] ?: GlassThemeConfig.Default.blurIntensityDp,
+                obsidianTintHex = p[Keys.OBSIDIAN_TINT_HEX] ?: GlassThemeConfig.Default.obsidianTintHex,
+                obsidianTintOpacity = p[Keys.OBSIDIAN_TINT_OPACITY] ?: GlassThemeConfig.Default.obsidianTintOpacity,
+                hairlineAccentHex = p[Keys.HAIRLINE_ACCENT_HEX],
+                hairlineOpacity = p[Keys.HAIRLINE_OPACITY] ?: GlassThemeConfig.Default.hairlineOpacity,
+                hairlineWidthDp = p[Keys.HAIRLINE_WIDTH_DP] ?: GlassThemeConfig.Default.hairlineWidthDp
+            ).normalized(),
             dynamicColor = p[Keys.DYNAMIC_COLOR] ?: false,
             highContrast = p[Keys.HIGH_CONTRAST] ?: false,
             editorFontSizeSp = p[Keys.EDITOR_FONT_SIZE] ?: 13,
@@ -98,6 +117,15 @@ class AppPreferences(private val context: Context) {
         context.anvilDataStore.edit { p ->
             p[Keys.THEME_MODE] = next.themeMode.name
             p[Keys.THEME_ACCENT] = next.themeAccent.name
+            p[Keys.STYLE_PRESET] = next.stylePreset.name
+            val glass = next.glassTheme.normalized()
+            p[Keys.GLASS_BLUR_DP] = glass.blurIntensityDp
+            p[Keys.OBSIDIAN_TINT_HEX] = glass.obsidianTintHex
+            p[Keys.OBSIDIAN_TINT_OPACITY] = glass.obsidianTintOpacity
+            if (glass.hairlineAccentHex != null) p[Keys.HAIRLINE_ACCENT_HEX] = glass.hairlineAccentHex
+            else p.remove(Keys.HAIRLINE_ACCENT_HEX)
+            p[Keys.HAIRLINE_OPACITY] = glass.hairlineOpacity
+            p[Keys.HAIRLINE_WIDTH_DP] = glass.hairlineWidthDp
             p[Keys.DYNAMIC_COLOR] = next.dynamicColor
             p[Keys.HIGH_CONTRAST] = next.highContrast
             p[Keys.EDITOR_FONT_SIZE] = next.editorFontSizeSp.coerceIn(10, 24)

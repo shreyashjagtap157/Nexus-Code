@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,12 +86,15 @@ import com.example.core.model.SessionStatus
 import com.example.core.model.TaskLimits
 import com.example.core.model.TaskSession
 import com.example.core.model.ToolCallRecord
+import com.example.enterprise.PromptTemplates
 import com.example.ui.PendingCommandPrompt
 import com.example.ui.SessionCheckpoint
 import com.example.ui.components.CollapsibleReasoningCard
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.StreamingTelemetryHud
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
+import kotlinx.coroutines.delay
 
 private val slashCommands = listOf(
     "/plan" to "Ask the agent to draft an implementation plan first",
@@ -122,6 +126,8 @@ fun TaskScreen(
     streamingReasoning: String,
     pendingReviewCount: Int,
     pendingCommand: PendingCommandPrompt?,
+    activePersonaId: String = "generalist",
+    onSelectPersona: (String) -> Unit = {},
     onSendPrompt: (String) -> Unit,
     onRunCouncil: (architectId: String, coderId: String, goal: String) -> Unit,
     onRunArena: (providerIds: List<String>, prompt: String) -> Unit,
@@ -151,8 +157,10 @@ fun TaskScreen(
     var showCheckpointDialog by remember { mutableStateOf(false) }
     var showProviderMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
+    var showPersonaMenu by remember { mutableStateOf(false) }
     var showTaskMenu by remember { mutableStateOf(false) }
     var showLimitsDialog by remember { mutableStateOf(false) }
+    val activePersona = remember(activePersonaId) { PromptTemplates.byId(activePersonaId) }
     var architectId by remember(providers) { mutableStateOf(providers.firstOrNull()?.id.orEmpty()) }
     var coderId by remember(providers) { mutableStateOf(providers.getOrNull(1)?.id ?: providers.firstOrNull()?.id.orEmpty()) }
     var arenaSelected by remember(providers) { mutableStateOf(providers.take(3).map { it.id }.toSet()) }
@@ -160,6 +168,29 @@ fun TaskScreen(
 
     val isRunning = session?.status == SessionStatus.RUNNING
     val activeProvider = providers.find { it.id == session?.providerId } ?: providers.firstOrNull { it.isDefault } ?: providers.firstOrNull()
+    var streamStartMs by remember { mutableLongStateOf(0L) }
+    var elapsedStreamMs by remember { mutableLongStateOf(0L) }
+    var ttftMs by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(isRunning) {
+        if (isRunning) {
+            streamStartMs = System.currentTimeMillis()
+            ttftMs = null
+            while (true) {
+                elapsedStreamMs = (System.currentTimeMillis() - streamStartMs).coerceAtLeast(100L)
+                delay(200L)
+            }
+        }
+    }
+    LaunchedEffect(isRunning, streamingText.length, streamingReasoning.length) {
+        if (isRunning && ttftMs == null && (streamingText.isNotEmpty() || streamingReasoning.isNotEmpty())) {
+            ttftMs = (System.currentTimeMillis() - streamStartMs).coerceAtLeast(1L)
+        }
+    }
+    val approxStreamTokens = remember(streamingText, streamingReasoning, session?.usage?.totalTokens) {
+        val live = (streamingText.length + streamingReasoning.length) / 4
+        if (isRunning && live > 0) live else (session?.usage?.totalTokens ?: 0)
+    }
+    val liveTps = if (elapsedStreamMs > 0L) (approxStreamTokens * 1000f) / elapsedStreamMs else 0f
     val matchingSlash = remember(prompt) {
         if (prompt.startsWith("/") && !prompt.contains(' ')) {
             slashCommands.filter { it.first.startsWith(prompt.lowercase()) }
@@ -394,6 +425,50 @@ fun TaskScreen(
                         )
                     }
                 }
+                if (session != null) {
+                    val budget = session.limits.maxTokens.coerceAtLeast(1)
+                    val usedRatio = (session.usage.totalTokens.toFloat() / budget).coerceIn(0f, 1f)
+                    val pct = (usedRatio * 100f).toInt()
+                    val gaugeColor = when {
+                        usedRatio >= 0.85f -> ext.danger
+                        usedRatio >= 0.60f -> ext.warning
+                        else -> ext.success
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag("task_context_gauge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "CTX",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LinearProgressIndicator(
+                            progress = { usedRatio },
+                            color = gaugeColor,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f).height(5.dp)
+                        )
+                        Text(
+                            text = "$pct% (${session.usage.totalTokens}/${budget})",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = gaugeColor
+                        )
+                    }
+                }
+                if (isRunning || elapsedStreamMs > 0L) {
+                    StreamingTelemetryHud(
+                        elapsedMs = elapsedStreamMs,
+                        tokenCount = approxStreamTokens,
+                        tokensPerSec = liveTps,
+                        isStreaming = isRunning,
+                        ttftMs = ttftMs
+                    )
+                }
                 when (mode) {
                     0 -> FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -440,6 +515,36 @@ fun TaskScreen(
                                             }
                                         )
                                     }
+                                }
+                            }
+                        }
+                        Box {
+                            OutlinedButton(
+                                onClick = { showPersonaMenu = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("task_persona_pill")
+                            ) {
+                                Text(
+                                    activePersona.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            DropdownMenu(expanded = showPersonaMenu, onDismissRequest = { showPersonaMenu = false }) {
+                                PromptTemplates.personas.forEach { persona ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(persona.name, style = MaterialTheme.typography.labelLarge, fontWeight = if (persona.id == activePersonaId) FontWeight.Bold else FontWeight.Normal)
+                                                Text(persona.roleHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        },
+                                        onClick = {
+                                            onSelectPersona(persona.id)
+                                            showPersonaMenu = false
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -647,15 +752,9 @@ fun TaskScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    "Explain this repo architecture",
-                                    "Refactor code for clarity",
-                                    "Find and fix bugs",
-                                    "Write unit tests",
-                                    "/plan add feature"
-                                ).forEach { suggestion ->
-                                    OutlinedButton(onClick = { prompt = suggestion }) {
-                                        Text(suggestion, style = MaterialTheme.typography.labelLarge)
+                                PromptTemplates.quickTaskTemplates.forEach { (label, template) ->
+                                    OutlinedButton(onClick = { prompt = template }) {
+                                        Text(label, style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -671,7 +770,7 @@ fun TaskScreen(
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (streamingReasoning.isNotBlank()) {
-                                CollapsibleReasoningCard(streamingReasoning, initiallyExpanded = true)
+                                CollapsibleReasoningCard(streamingReasoning, initiallyExpanded = true, isStreaming = isRunning)
                             }
                             if (streamingText.isNotBlank()) {
                                 Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -31,8 +34,6 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -43,18 +44,27 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,6 +74,13 @@ import com.example.core.model.ConnectionTestResult
 import com.example.core.model.ProviderPresets
 import com.example.core.model.ProviderProfile
 import com.example.core.model.ReasoningEffort
+import com.example.core.storage.KeyRotationPolicy
+import com.example.core.storage.VaultAuditEntry
+import com.example.core.storage.VaultCredentialMeta
+import com.example.enterprise.ReliabilityTelemetrySuite
+import com.example.ui.components.ApiKeyVaultPanel
+import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.StudioEmptyState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import java.util.UUID
@@ -80,16 +97,37 @@ fun ProvidersScreen(
     onTestConnection: (ProviderProfile, String?) -> Unit,
     onFetchModels: (ProviderProfile, String?) -> Unit,
     onRunLiveDiagnostics: (ProviderProfile, String?) -> Unit,
-    onRunOfflineSelfTest: () -> Unit
+    onRunOfflineSelfTest: () -> Unit,
+    vaultCredentials: List<VaultCredentialMeta> = emptyList(),
+    vaultPolicies: Map<String, KeyRotationPolicy> = emptyMap(),
+    vaultAuditLog: List<VaultAuditEntry> = emptyList(),
+    isPingingAllVault: Boolean = false,
+    initialTab: Int = 0,
+    onRefreshVault: () -> Unit = {},
+    onAddVaultKey: (String, String, String, Long, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onRotateVaultKey: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onPromoteVaultKey: (String, String) -> Unit = { _, _ -> },
+    onRevokeVaultKey: (String, String) -> Unit = { _, _ -> },
+    onUpdateVaultPolicy: (String, KeyRotationPolicy) -> Unit = { _, _ -> },
+    onUpdateVaultQuota: (String, Long) -> Unit = { _, _ -> },
+    onPingVaultKey: (ProviderProfile, String) -> Unit = { _, _ -> },
+    onPingAllVault: () -> Unit = {}
 ) {
     val ext = LocalAnvilColors.current
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var editing by remember { mutableStateOf<ProviderProfile?>(null) }
+    val benchmarkResults = remember { mutableStateMapOf<String, ConnectionTestResult>() }
 
-    if (editing != null) {
+    LaunchedEffect(Unit) { onRefreshVault() }
+    LaunchedEffect(testResult) {
+        testResult?.let { (id, res) -> benchmarkResults[id] = res }
+    }
+
+    editing?.let { currentEdit ->
         ProviderEditorDialog(
-            initial = editing!!,
-            fetchedModels = if (fetchedModels?.first == editing!!.id) fetchedModels.second else emptyList(),
-            testResult = if (testResult?.first == editing!!.id) testResult.second else null,
+            initial = currentEdit,
+            fetchedModels = if (fetchedModels?.first == currentEdit.id) fetchedModels.second else emptyList(),
+            testResult = if (testResult?.first == currentEdit.id) testResult.second else null,
             onDismiss = { editing = null },
             onSave = { prof, key, ca ->
                 onSaveProvider(prof, key, ca)
@@ -101,34 +139,68 @@ fun ProvidersScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("LLM Providers", style = MaterialTheme.typography.headlineSmall)
+    val breakerState = remember(testResult) { ReliabilityTelemetrySuite.providerBreaker.currentState() }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        PrimaryTabRow(selectedTabIndex = selectedTab) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                text = { Text("Providers (${providers.size})") },
+                modifier = Modifier.testTag("providers_tab_profiles")
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = {
+                    selectedTab = 1
+                    onRefreshVault()
+                },
+                text = {
+                    val activeKeyCount = vaultCredentials.count { it.status != com.example.core.storage.KeySlotStatus.REVOKED }
+                    Text("Key Vault ($activeKeyCount)")
+                },
+                modifier = Modifier.testTag("providers_tab_vault")
+            )
+        }
+        if (selectedTab == 1) {
+            ApiKeyVaultPanel(
+                providers = providers,
+                credentials = vaultCredentials,
+                policies = vaultPolicies,
+                auditLog = vaultAuditLog,
+                isPingingAll = isPingingAllVault,
+                onAddKey = onAddVaultKey,
+                onRotateKey = onRotateVaultKey,
+                onPromoteKey = onPromoteVaultKey,
+                onRevokeKey = onRevokeVaultKey,
+                onUpdatePolicy = onUpdateVaultPolicy,
+                onUpdateQuota = onUpdateVaultQuota,
+                onPingKey = onPingVaultKey,
+                onPingAll = onPingAllVault,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("LLM Providers", style = MaterialTheme.typography.headlineSmall)
                     Text(
                         "19 presets across OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini, gateways, and local servers. Keys stay encrypted in Android Keystore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                    ) {
+                    GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("DIAGNOSTICS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text("DIAGNOSTICS • BREAKER: ${breakerState.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text("Offline 4-Adapter Loopback Self-Test", style = MaterialTheme.typography.bodySmall)
                             }
                             FilledTonalButton(
@@ -141,6 +213,51 @@ fun ProvidersScreen(
                             }
                         }
                     }
+
+                    if (benchmarkResults.isNotEmpty()) {
+                        val maxLatency = benchmarkResults.values.maxOf { it.latencyMs }.coerceAtLeast(1L).toFloat()
+                        val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                            Text("LATENCY BENCHMARK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                providers.filter { it.id in benchmarkResults }.forEach { prov ->
+                                    val res = benchmarkResults[prov.id] ?: return@forEach
+                                    val barColor = if (res.success) ext.success else ext.danger
+                                    val ratio = (res.latencyMs / maxLatency).coerceIn(0.05f, 1f)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            prov.displayName,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            modifier = Modifier.width(88.dp)
+                                        )
+                                        Canvas(modifier = Modifier.weight(1f).height(8.dp)) {
+                                            drawRoundRect(color = trackColor, cornerRadius = CornerRadius(4.dp.toPx()))
+                                            drawRoundRect(
+                                                color = barColor,
+                                                size = Size(size.width * ratio, size.height),
+                                                cornerRadius = CornerRadius(4.dp.toPx())
+                                            )
+                                        }
+                                        Text(
+                                            "${res.latencyMs}ms",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = barColor,
+                                            modifier = Modifier.width(54.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Text(
                         "CONFIGURED PROFILES (${providers.size})",
                         style = MaterialTheme.typography.labelSmall,
@@ -151,33 +268,25 @@ fun ProvidersScreen(
 
             if (providers.isEmpty()) {
                 item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("No providers configured", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Tap + to pick from OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI Grok, Mistral, OpenRouter, Together, Fireworks, Perplexity, NVIDIA NIM, Azure OpenAI, LiteLLM, Ollama, LM Studio, vLLM, or llama.cpp.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        StudioEmptyState(
+                            icon = Icons.Outlined.Hub,
+                            title = "No providers configured",
+                            subtitle = "Tap + to pick from OpenAI, Anthropic, Gemini, DeepSeek, Groq, xAI Grok, Mistral, OpenRouter, NVIDIA NIM, Ollama, LM Studio, or vLLM."
+                        )
                     }
                 }
             }
 
             items(providers, key = { it.id }) { p ->
                 var showDetails by remember { mutableStateOf(false) }
-                val tr = if (testResult?.first == p.id) testResult.second else null
+                val tr = benchmarkResults[p.id]
 
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, if (p.isDefault) MaterialTheme.colorScheme.primary else ext.borderSubtle, RoundedCornerShape(16.dp))
+                GlassSurfaceCard(
+                    accentBorder = if (p.isDefault) MaterialTheme.colorScheme.primary else null,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,6 +303,22 @@ fun ProvidersScreen(
                             }
                             IconButton(onClick = { onDelete(p.id) }) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete provider")
+                            }
+                        }
+
+                        // Capability & Health Badge Matrix
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            CapabilityPill(if (p.streamingEnabled) "SSE" else "SYNC", MaterialTheme.colorScheme.primary)
+                            if (p.reasoningEffort != ReasoningEffort.NONE) {
+                                CapabilityPill("REASON:${p.reasoningEffort.name}", ext.reasoning)
+                            }
+                            CapabilityPill(if (p.hasApiKey) "KEY OK" else "NO KEY", if (p.hasApiKey) ext.success else ext.warning)
+                            CapabilityPill(if (p.allowCleartextLocal) "LOCAL HTTP" else "TLS", if (p.allowCleartextLocal) ext.warning else ext.success)
+                            if (tr != null) {
+                                CapabilityPill(
+                                    text = if (tr.success) "${tr.latencyMs}ms OK" else "ERR ${tr.httpStatus ?: ""}".trim(),
+                                    tint = if (tr.success) ext.success else ext.danger
+                                )
                             }
                         }
 
@@ -258,6 +383,8 @@ fun ProvidersScreen(
                 .testTag("providers_add_fab")
         ) {
             Icon(Icons.Rounded.Add, contentDescription = "Add provider")
+        }
+            }
         }
     }
 }
@@ -448,4 +575,22 @@ private fun ProviderEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+@Composable
+private fun CapabilityPill(text: String, tint: Color) {
+    Surface(
+        color = tint.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier.border(0.5.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+    ) {
+        Text(
+            text = text,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
 }

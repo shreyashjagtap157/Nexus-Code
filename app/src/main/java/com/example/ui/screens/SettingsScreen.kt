@@ -62,7 +62,9 @@ import com.example.core.model.ProviderPricingRate
 import com.example.core.model.ProviderProfile
 import com.example.core.model.ThemeAccent
 import com.example.core.model.ThemeMode
+import com.example.core.model.UiStylePreset
 import com.example.core.tools.SessionAnalyticsCalculator
+import com.example.ui.components.GlassSurfaceCard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 
@@ -78,7 +80,8 @@ fun SettingsScreen(
     onExportMarkdown: () -> Unit,
     onExportJson: () -> Unit,
     onDismissExport: () -> Unit,
-    onOpenShortcuts: () -> Unit
+    onOpenShortcuts: () -> Unit,
+    onOpenGlassThemeDialog: () -> Unit
 ) {
     val ext = LocalAnvilColors.current
     var protectedDraft by remember(settings.protectedPaths) { mutableStateOf(settings.protectedPaths.joinToString("\n")) }
@@ -123,6 +126,51 @@ fun SettingsScreen(
                             label = { Text(mode.displayName) }
                         )
                     }
+                }
+                Text("Visual Style Philosophy", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UiStylePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = settings.stylePreset == preset,
+                            onClick = { onUpdateSettings { it.copy(stylePreset = preset) } },
+                            label = { Text(preset.displayName) },
+                            modifier = Modifier.testTag("style_preset_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "${settings.stylePreset.displayName} Preview",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        settings.stylePreset.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "fun forge() = \"${settings.themeAccent.displayName}\"",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "Blur ${settings.glassTheme.blurIntensityDp}dp • Tint ${settings.glassTheme.obsidianTintHex} (${settings.glassTheme.obsidianTintOpacity}%) • Hairline ${settings.glassTheme.hairlineAccentHex ?: "Auto"}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenGlassThemeDialog,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_glass_theme_dialog")
+                ) {
+                    Icon(Icons.Outlined.Palette, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Customize Spatial Glass…")
                 }
                 Text("Accent Color", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

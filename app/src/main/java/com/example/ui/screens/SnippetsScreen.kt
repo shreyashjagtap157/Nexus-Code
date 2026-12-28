@@ -16,12 +16,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Input
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Input
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -31,10 +31,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,15 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.enterprise.CodeSnippet
 import com.example.enterprise.ScratchpadTab
+import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.StudioEmptyState
+import com.example.ui.components.rememberCopyToClipboard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 
@@ -73,7 +74,7 @@ fun SnippetsScreen(
     onDeleteScratchpadTab: (String) -> Unit
 ) {
     val ext = LocalAnvilColors.current
-    val clipboard = LocalClipboardManager.current
+    val copyToClipboard = rememberCopyToClipboard()
     var activeTab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var selectedLang by remember { mutableStateOf("All") }
@@ -142,7 +143,7 @@ fun SnippetsScreen(
         }
     ) { pad ->
         Column(modifier = Modifier.fillMaxSize().padding(pad)) {
-            TabRow(selectedTabIndex = activeTab) {
+            PrimaryTabRow(selectedTabIndex = activeTab) {
                 Tab(selected = activeTab == 0, onClick = { activeTab = 0 }, text = { Text("Snippets (${snippets.size})") }, icon = { Icon(Icons.Outlined.Code, null, Modifier.size(18.dp)) })
                 Tab(selected = activeTab == 1, onClick = { activeTab = 1 }, text = { Text("Scratchpad (${scratchpads.size})") }, icon = { Icon(Icons.Outlined.EditNote, null, Modifier.size(18.dp)) })
             }
@@ -168,56 +169,61 @@ fun SnippetsScreen(
                             )
                         }
                     }
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        items(filtered, key = { it.id }) { snip ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(snip.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (filtered.isEmpty()) {
+                        StudioEmptyState(
+                            icon = Icons.Outlined.Code,
+                            title = "No matching snippets",
+                            subtitle = "Adjust your search or language filter, or save a new reusable snippet.",
+                            actionLabel = "New Snippet",
+                            onAction = { showCreateDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(filtered, key = { it.id }) { snip ->
+                                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(snip.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    "${snip.language.uppercase()} • ${snip.category}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            IconButton(onClick = { copyToClipboard(snip.content, snip.title) }) {
+                                                Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy snippet")
+                                            }
+                                            IconButton(onClick = { onDeleteSnippet(snip.id) }) {
+                                                Icon(Icons.Outlined.Delete, contentDescription = "Delete snippet", tint = ext.danger)
+                                            }
+                                        }
+                                        Surface(
+                                            color = ext.codeSurface,
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(8.dp))
+                                        ) {
                                             Text(
-                                                "${snip.language.uppercase()} • ${snip.category}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
+                                                text = snip.content.lines().take(8).joinToString("\n"),
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp)
                                             )
                                         }
-                                        IconButton(onClick = { clipboard.setText(AnnotatedString(snip.content)) }) {
-                                            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy snippet")
-                                        }
-                                        IconButton(onClick = { onDeleteSnippet(snip.id) }) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Delete snippet", tint = ext.danger)
-                                        }
-                                    }
-                                    Surface(
-                                        color = ext.codeSurface,
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(8.dp))
-                                    ) {
-                                        Text(
-                                            text = snip.content.lines().take(8).joinToString("\n"),
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp,
-                                            lineHeight = 16.sp,
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp)
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(
-                                            enabled = hasOpenFile,
-                                            onClick = { onInsertIntoEditor(snip.content) }
-                                        ) {
-                                            Icon(Icons.Outlined.Input, null, Modifier.size(16.dp))
-                                            Spacer(Modifier.size(6.dp))
-                                            Text(if (hasOpenFile) "Insert in Editor" else "Open a File First")
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                enabled = hasOpenFile,
+                                                onClick = { onInsertIntoEditor(snip.content) }
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Outlined.Input, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.size(6.dp))
+                                                Text(if (hasOpenFile) "Insert in Editor" else "Open a File First")
+                                            }
                                         }
                                     }
                                 }
@@ -256,10 +262,29 @@ fun SnippetsScreen(
                             modifier = Modifier.fillMaxWidth().weight(1f)
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(onClick = { clipboard.setText(AnnotatedString(current.content)) }) {
+                            OutlinedButton(onClick = { copyToClipboard(current.content, current.title) }) {
                                 Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
                                 Spacer(Modifier.size(6.dp))
                                 Text("Copy All")
+                            }
+                            OutlinedButton(
+                                enabled = current.content.isNotBlank(),
+                                onClick = {
+                                    onAddSnippet(
+                                        CodeSnippet(
+                                            title = current.title.ifBlank { "Scratchpad Snippet" },
+                                            language = "txt",
+                                            category = "Scratchpad",
+                                            content = current.content
+                                        )
+                                    )
+                                    activeTab = 0
+                                },
+                                modifier = Modifier.testTag("scratchpad_promote_snippet")
+                            ) {
+                                Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Promote")
                             }
                             if (scratchpads.size > 1) {
                                 TextButton(onClick = {
@@ -270,7 +295,13 @@ fun SnippetsScreen(
                                 }
                             }
                             Spacer(Modifier.weight(1f))
-                            Text("${current.content.length} chars", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.CenterVertically))
+                            val estTokens = (current.content.length / 4).coerceAtLeast(0)
+                            Text(
+                                "${current.content.lines().size}L • ${current.content.length}c • ~$estTokens tok",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))

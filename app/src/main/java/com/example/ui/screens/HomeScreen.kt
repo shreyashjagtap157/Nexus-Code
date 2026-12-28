@@ -69,8 +69,11 @@ import com.example.core.model.TaskSession
 import com.example.core.model.Workspace
 import com.example.core.storage.WorkspaceTemplate
 import com.example.core.tools.SessionAnalyticsCalculator
+import com.example.ui.components.AmbientHeroBanner
+import com.example.ui.components.GlassSurfaceCard
 import com.example.ui.components.NewWorkspaceWizardDialog
 import com.example.ui.components.StatusBadge
+import com.example.ui.components.StudioEmptyState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import java.text.SimpleDateFormat
@@ -126,30 +129,9 @@ fun HomeScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Compact Workspace Spotlight
+        // 1. Ambient Spatial Hero Spotlight
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = if (ext.isDark) {
-                                listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                                    MaterialTheme.colorScheme.surfaceContainerHigh
-                                )
-                            } else {
-                                listOf(
-                                    MaterialTheme.colorScheme.primaryContainer,
-                                    MaterialTheme.colorScheme.surface
-                                )
-                            }
-                        )
-                    )
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                    .padding(18.dp)
-            ) {
+            AmbientHeroBanner {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -372,32 +354,15 @@ fun HomeScreen(
 
         if (sessions.isEmpty()) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.PlayArrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(34.dp)
-                        )
-                        Text("No tasks yet", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (providers.isEmpty()) "Open More → Providers to add a key, then tap New Task."
-                            else "Try Agent mode, Architect→Coder Council, or Arena comparison.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    StudioEmptyState(
+                        icon = Icons.Outlined.PlayArrow,
+                        title = "No tasks yet",
+                        subtitle = if (providers.isEmpty()) "Open More → Providers to add a key, then tap New Task."
+                        else "Try Agent mode, Architect→Coder Council, or Arena comparison.",
+                        actionLabel = "Start Task",
+                        onAction = onNewTask
+                    )
                 }
             }
         } else {
@@ -457,17 +422,12 @@ private fun StudioMetricCard(
     testTag: String,
     modifier: Modifier = Modifier
 ) {
-    val ext = LocalAnvilColors.current
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .testTag(testTag)
+    GlassSurfaceCard(
+        onClick = onClick,
+        accentBorder = accent.copy(alpha = 0.28f),
+        modifier = modifier.testTag(testTag)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
                 Text(

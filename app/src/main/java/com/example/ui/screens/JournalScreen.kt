@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +39,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.model.ChangeType
 import com.example.core.model.JournalEntry
+import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.StudioEmptyState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import java.text.SimpleDateFormat
@@ -74,16 +73,12 @@ fun JournalScreen(
     }
 
     if (entries.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Outlined.History, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(48.dp))
-                Text("Change journal is empty", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Every applied edit is recorded here with its original content so you can undo single changes or an entire task.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            StudioEmptyState(
+                icon = Icons.Outlined.History,
+                title = "Change journal is empty",
+                subtitle = "Every applied edit is recorded here with its original content so you can undo single changes or an entire task."
+            )
         }
         return
     }
@@ -139,13 +134,8 @@ fun JournalScreen(
         ) {
             items(filtered, key = { it.id }) { entry ->
                 val canUndo = !entry.isUndo && entry.undoneByEntryId == null && entry.changeType != ChangeType.GIT_COMMIT
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                ) {
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {

@@ -273,4 +273,19 @@ class EnterpriseSuiteTest {
         val plan = AutonomousCiSuite.buildSelfHealingPrompt("e: file:///A.kt:1:5 Unresolved reference: foo")
         assertTrue(plan.contains("Unresolved reference"))
     }
+
+    @Test
+    fun gitExtras_resolveMergeConflictBlock_modes() {
+        val raw = "before\n<<<<<<< HEAD\nval x = 1\n=======\nval x = 2\n>>>>>>> feature\nafter"
+        assertEquals("before\nval x = 1\nafter", EnterpriseGitExtras.resolveMergeConflictBlock(raw, 0, EnterpriseGitExtras.ConflictResolution.OURS))
+        assertEquals("before\nval x = 2\nafter", EnterpriseGitExtras.resolveMergeConflictBlock(raw, 0, EnterpriseGitExtras.ConflictResolution.THEIRS))
+        assertEquals("before\nval x = 1\nval x = 2\nafter", EnterpriseGitExtras.resolveMergeConflictBlock(raw, 0, EnterpriseGitExtras.ConflictResolution.BOTH))
+    }
+
+    @Test
+    fun designSystem_uiStylePresets_allFourAvailable() {
+        val presets = com.example.core.model.UiStylePreset.entries
+        assertEquals(4, presets.size)
+        assertTrue(presets.all { it.displayName.isNotBlank() && it.subtitle.isNotBlank() })
+    }
 }

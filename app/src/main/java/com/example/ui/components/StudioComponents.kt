@@ -22,9 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Notes
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.AccountTree
@@ -48,9 +48,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -395,7 +395,7 @@ fun ProjectInstructionsDialog(
                         Icon(Icons.Rounded.Close, contentDescription = "Close project rules")
                     }
                 }
-                TabRow(selectedTabIndex = tab) {
+                PrimaryTabRow(selectedTabIndex = tab) {
                     Tab(
                         selected = tab == 0,
                         onClick = { tab = 0 },
@@ -406,7 +406,7 @@ fun ProjectInstructionsDialog(
                         selected = tab == 1,
                         onClick = { tab = 1 },
                         text = { Text("Notes (${notes.size})") },
-                        icon = { Icon(Icons.Outlined.Notes, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        icon = { Icon(Icons.AutoMirrored.Outlined.Notes, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -630,7 +630,7 @@ fun NewWorkspaceWizardDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                TabRow(selectedTabIndex = tab) {
+                PrimaryTabRow(selectedTabIndex = tab) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Template") })
                     Tab(
                         selected = tab == 1,

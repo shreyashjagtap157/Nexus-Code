@@ -68,6 +68,16 @@ data class ImportOptimizationResult(
     val sortedContent: String
 )
 
+data class AstTreeNode(
+    val symbol: AstSymbol,
+    val children: List<AstTreeNode> = emptyList()
+)
+
+data class RenameSymbolResult(
+    val updatedContent: String,
+    val occurrencesReplaced: Int
+)
+
 object AstSymbolIndexer {
     private val supportedExtensions = setOf(
         "kt", "kts", "java", "js", "jsx", "ts", "tsx", "py", "go", "rs", "c", "h", "cpp", "hpp"
@@ -422,14 +432,12 @@ object AstSymbolIndexer {
 
         val added = (newByName.keys - oldByName.keys).sorted()
         val removed = (oldByName.keys - newByName.keys).sorted()
-        val modified = (oldByName.keys intersect newByName.keys).filter { key ->
-            val a = oldByName[key]!!
-            val b = newByName[key]!!
-            a.parameterCount != b.parameterCount || a.inferredType != b.inferredType || a.complexity != b.complexity
-        }.map { key ->
-            val a = oldByName[key]!!
-            val b = newByName[key]!!
-            "$key (params ${a.parameterCount}->${b.parameterCount}, complexity ${a.complexity}->${b.complexity})"
+        val modified = (oldByName.keys intersect newByName.keys).mapNotNull { key ->
+            val a = oldByName[key] ?: return@mapNotNull null
+            val b = newByName[key] ?: return@mapNotNull null
+            if (a.parameterCount != b.parameterCount || a.inferredType != b.inferredType || a.complexity != b.complexity) {
+                "$key (params ${a.parameterCount}->${b.parameterCount}, complexity ${a.complexity}->${b.complexity})"
+            } else null
         }.sorted()
 
         return AstDiffSummary(added, removed, modified)
@@ -537,6 +545,165 @@ object AstSymbolIndexer {
         }.joinToString("\n")
 
         return ImportOptimizationResult(rawImports.size, sortedKept.size, removed, rebuilt)
+    }
+
+    /** Builds a nested AST structure tree from parsed flat symbols using line-range containment. */
+    fun buildAstTree(symbols: List<AstSymbol>): List<AstTreeNode> {
+        if (symbols.isEmpty()) return emptyList()
+        val sorted = symbols.sortedWith(compareBy<AstSymbol> { it.startLine }.thenByDescending { it.endLine })
+        val containerKinds = setOf(SymbolKind.CLASS, SymbolKind.INTERFACE, SymbolKind.OBJECT, SymbolKind.ENUM)
+
+        fun buildChildren(parent: AstSymbol, pool: List<AstSymbol>): Pair<List<AstTreeNode>, Set<Int>> {
+            val consumed = mutableSetOf<Int>()
+            val children = mutableListOf<AstTreeNode>()
+            var idx = 0
+            while (idx < pool.size) {
+                val cand = pool[idx]
+                if (idx !in consumed &&
+                    cand.startLine > parent.startLine &&
+                    cand.endLine <= parent.endLine &&
+                    cand.kind != SymbolKind.IMPORT
+                ) {
+                    consumed.add(idx)
+                    if (cand.kind in containerKinds && cand.endLine > cand.startLine) {
+                        val subPool = pool.subList(idx + 1, pool.size)
+                        val (grandChildren, subConsumed) = buildChildren(cand, subPool)
+                        subConsumed.forEach { consumed.add(idx + 1 + it) }
+                        children.add(AstTreeNode(cand, grandChildren))
+                    } else {
+                        children.add(AstTreeNode(cand))
+                    }
+                }
+                idx++
+            }
+            return children to consumed
+        }
+
+        val roots = mutableListOf<AstTreeNode>()
+        val used = mutableSetOf<Int>()
+        for (i in sorted.indices) {
+            if (i in used) continue
+            val sym = sorted[i]
+            used.add(i)
+            if (sym.kind in containerKinds && sym.endLine > sym.startLine) {
+                val remaining = sorted.subList(i + 1, sorted.size)
+                val (children, subConsumed) = buildChildren(sym, remaining)
+                subConsumed.forEach { used.add(i + 1 + it) }
+                roots.add(AstTreeNode(sym, children))
+            } else {
+                roots.add(AstTreeNode(sym))
+            }
+        }
+        return roots
+    }
+
+    /** Safely counts and renames identifier occurrences outside single-line comments and string literals. */
+    fun renameSymbol(fileContent: String, oldName: String, newName: String): RenameSymbolResult {
+        val trimmedOld = oldName.trim()
+        val trimmedNew = newName.trim()
+        if (trimmedOld.isEmpty() || trimmedNew.isEmpty() || trimmedOld == trimmedNew) {
+            return RenameSymbolResult(fileContent, 0)
+        }
+        var replaced = 0
+        val outLines = fileContent.lines().map { line ->
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
+                return@map line
+            }
+            val sb = StringBuilder()
+            var i = 0
+            while (i < line.length) {
+                val ch = line[i]
+                if (ch == '/' && i + 1 < line.length && line[i + 1] == '/') {
+                    sb.append(line.substring(i))
+                    break
+                }
+                if (ch == '"' || ch == '\'') {
+                    val quote = ch
+                    sb.append(ch)
+                    i++
+                    var escaped = false
+                    while (i < line.length) {
+                        val sc = line[i]
+                        sb.append(sc)
+                        i++
+                        if (escaped) {
+                            escaped = false
+                        } else if (sc == '\\') {
+                            escaped = true
+                        } else if (sc == quote) {
+                            break
+                        }
+                    }
+                    continue
+                }
+                if (line.startsWith(trimmedOld, i)) {
+                    val beforeOk = i == 0 || !isIdentChar(line[i - 1])
+                    val afterIdx = i + trimmedOld.length
+                    val afterOk = afterIdx >= line.length || !isIdentChar(line[afterIdx])
+                    if (beforeOk && afterOk) {
+                        sb.append(trimmedNew)
+                        replaced++
+                        i = afterIdx
+                        continue
+                    }
+                }
+                sb.append(ch)
+                i++
+            }
+            sb.toString()
+        }
+        return RenameSymbolResult(outLines.joinToString("\n"), replaced)
+    }
+
+    private fun isIdentChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'
+
+    /** Inserts a concise KDoc, JSDoc, or Python docstring stub for the given symbol. */
+    fun insertDocStub(fileContent: String, symbol: AstSymbol, filePath: String): String {
+        val lines = fileContent.lines().toMutableList()
+        val targetIdx = (symbol.startLine - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        if (lines.isEmpty()) return fileContent
+        val ext = filePath.substringAfterLast('.', "kt").lowercase()
+        val indent = lines[targetIdx].takeWhile { it == ' ' || it == '\t' }
+
+        if (ext == "py") {
+            val innerIndent = "$indent    "
+            val insertAt = (targetIdx + 1).coerceAtMost(lines.size)
+            lines.add(insertAt, "$innerIndent\"\"\"Document ${symbol.name}.\"\"\"")
+        } else {
+            val docLines = mutableListOf("$indent/**", "$indent * Summary for ${symbol.name}.")
+            if (symbol.kind == SymbolKind.FUNCTION && symbol.parameterCount > 0) {
+                docLines.add("$indent * Accepts ${symbol.parameterCount} parameter(s).")
+            }
+            symbol.inferredType?.takeIf { it.isNotBlank() && it != "Unit" }?.let {
+                docLines.add("$indent * @return $it result.")
+            }
+            docLines.add("$indent */")
+            lines.addAll(targetIdx, docLines)
+        }
+        return lines.joinToString("\n")
+    }
+
+    /** Toggles `private` visibility on Kotlin/Java declarations when applicable. Returns null if unsupported. */
+    fun toggleVisibility(fileContent: String, symbol: AstSymbol, filePath: String): String? {
+        val ext = filePath.substringAfterLast('.', "kt").lowercase()
+        if (ext !in setOf("kt", "kts", "java")) return null
+        if (symbol.kind == SymbolKind.IMPORT) return null
+        val lines = fileContent.lines().toMutableList()
+        val idx = symbol.startLine - 1
+        if (idx !in lines.indices) return null
+        val line = lines[idx]
+        val indent = line.takeWhile { it == ' ' || it == '\t' }
+        val rest = line.substring(indent.length)
+        val updated = when {
+            rest.startsWith("private ") -> rest.removePrefix("private ")
+            rest.startsWith("public ") -> "private " + rest.removePrefix("public ")
+            rest.startsWith("internal ") -> "private " + rest.removePrefix("internal ")
+            rest.startsWith("protected ") -> "private " + rest.removePrefix("protected ")
+            else -> "private $rest"
+        }
+        lines[idx] = indent + updated
+        return lines.joinToString("\n")
     }
 
     fun sha256Short(text: String): String {

@@ -42,8 +42,11 @@ import com.example.core.model.WorkspaceNote
 import com.example.core.provider.ProviderDiagnosticReport
 import com.example.core.provider.ProviderDiagnostics
 import com.example.core.storage.EntityMappers
+import com.example.core.storage.KeyRotationPolicy
 import com.example.core.storage.PathGuard
 import com.example.core.storage.SessionExporter
+import com.example.core.storage.VaultAuditEntry
+import com.example.core.storage.VaultCredentialMeta
 import com.example.core.storage.WorkspaceTemplate
 import com.example.core.tools.AnalyticsSnapshot
 import com.example.core.tools.CommandRunner
@@ -251,6 +254,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _fetchedModels = MutableStateFlow<Pair<String, List<String>>?>(null)
     val fetchedModels: StateFlow<Pair<String, List<String>>?> = _fetchedModels.asStateFlow()
+
+    data class VaultUiState(
+        val credentials: List<VaultCredentialMeta> = emptyList(),
+        val policies: Map<String, KeyRotationPolicy> = emptyMap(),
+        val auditLog: List<VaultAuditEntry> = emptyList(),
+        val isPingingAll: Boolean = false
+    )
+
+    private val _vaultState = MutableStateFlow(VaultUiState())
+    val vaultState: StateFlow<VaultUiState> = _vaultState.asStateFlow()
 
     private val _pendingCommand = MutableStateFlow<PendingCommandPrompt?>(null)
     val pendingCommand: StateFlow<PendingCommandPrompt?> = _pendingCommand.asStateFlow()
@@ -1166,6 +1179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 db.providerDao().setDefault(toSave.id)
                 c.preferences.update { it.copy(defaultProviderId = toSave.id) }
             }
+            refreshVaultStateLocked()
             showBanner("Saved provider '${toSave.displayName}'.")
         }
     }
@@ -1181,21 +1195,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             c.secretVault.deleteProviderSecrets(id)
             db.providerDao().deleteById(id)
+            refreshVaultStateLocked()
             showBanner("Deleted provider.")
         }
     }
 
     fun testProviderConnection(profile: ProviderProfile, keyOverride: String? = null) {
         viewModelScope.launch {
-            val key = keyOverride ?: c.secretVault.getApiKey(profile.id)
+            val (slotId, key) = if (keyOverride != null) {
+                null to keyOverride
+            } else {
+                c.secretVault.resolveActiveApiKey(profile.id, advanceRotation = false)
+            }
             val result = c.providerRouter.adapterFor(profile).testConnection(profile, key)
             _providerTestResult.value = profile.id to result
+            if (keyOverride == null) {
+                withContext(Dispatchers.IO) {
+                    c.secretVault.recordHealthPing(
+                        providerId = profile.id,
+                        keyId = slotId,
+                        success = result.success,
+                        latencyMs = result.latencyMs,
+                        httpStatus = result.httpStatus,
+                        errorMessage = if (result.success) null else result.message
+                    )
+                    refreshVaultStateLocked()
+                }
+            }
         }
     }
 
     fun fetchProviderModels(profile: ProviderProfile, keyOverride: String? = null) {
         viewModelScope.launch {
-            val key = keyOverride ?: c.secretVault.getApiKey(profile.id)
+            val key = keyOverride ?: c.secretVault.resolveActiveApiKey(profile.id).second
             val res = c.providerRouter.adapterFor(profile).fetchModels(profile, key)
             if (res.error != null) {
                 showBanner("Model fetch failed: ${res.error.summary}")
@@ -1210,7 +1242,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isRunningDiagnostics.value = true
             try {
-                val key = keyOverride ?: c.secretVault.getApiKey(profile.id)
+                val key = keyOverride ?: c.secretVault.resolveActiveApiKey(profile.id).second
                 _diagnosticReport.value = ProviderDiagnostics.runLiveCompatibilitySuite(
                     router = c.providerRouter,
                     httpFactory = c.httpClientFactory,
@@ -1219,6 +1251,140 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 _isRunningDiagnostics.value = false
+            }
+        }
+    }
+
+    // --- Encrypted API Key Vault ---
+
+    fun refreshVaultState() {
+        viewModelScope.launch(Dispatchers.IO) { refreshVaultStateLocked() }
+    }
+
+    private suspend fun refreshVaultStateLocked() {
+        val providerIds = db.providerDao().getAll().map { it.id }
+        val creds = c.secretVault.listCredentials(knownProviderIds = providerIds)
+        val policies = c.secretVault.getRotationPolicies(providerIds)
+        val audit = c.secretVault.listAuditLog(40)
+        _vaultState.value = _vaultState.value.copy(
+            credentials = creds,
+            policies = policies,
+            auditLog = audit
+        )
+    }
+
+    fun addVaultCredential(
+        providerId: String,
+        label: String,
+        apiKey: String,
+        monthlyQuota: Long,
+        makeActive: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                c.secretVault.addCredential(providerId, label, apiKey, monthlyQuota, makeActive)
+                refreshVaultStateLocked()
+                showBanner("Stored encrypted key '$label' in Vault.")
+            }.onFailure { showBanner(it.message ?: "Failed to add credential.") }
+        }
+    }
+
+    fun rotateVaultKey(
+        providerId: String,
+        newLabel: String,
+        newApiKey: String,
+        retireOld: Boolean
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                c.secretVault.rotateProviderKey(providerId, newLabel, newApiKey, retireOld)
+                refreshVaultStateLocked()
+                showBanner(if (retireOld) "Rotated key & wiped previous secret." else "Rotated key; previous kept on Standby.")
+            }.onFailure { showBanner(it.message ?: "Rotation failed.") }
+        }
+    }
+
+    fun promoteVaultCredential(providerId: String, keyId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            c.secretVault.promoteCredential(providerId, keyId)
+            refreshVaultStateLocked()
+            showBanner("Promoted credential to Active.")
+        }
+    }
+
+    fun revokeVaultCredential(providerId: String, keyId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            c.secretVault.revokeCredential(providerId, keyId)
+            refreshVaultStateLocked()
+            showBanner("Revoked key and wiped encrypted secret.")
+        }
+    }
+
+    fun updateVaultPolicy(providerId: String, policy: KeyRotationPolicy) {
+        viewModelScope.launch(Dispatchers.IO) {
+            c.secretVault.setRotationPolicy(providerId, policy)
+            refreshVaultStateLocked()
+            showBanner("Rotation policy set to ${policy.displayName}.")
+        }
+    }
+
+    fun updateVaultQuota(keyId: String, monthlyQuota: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            c.secretVault.updateCredentialQuota(keyId, monthlyQuota)
+            refreshVaultStateLocked()
+            showBanner("Updated token quota limit.")
+        }
+    }
+
+    fun pingVaultCredential(provider: ProviderProfile, keyId: String) {
+        viewModelScope.launch {
+            val secret = withContext(Dispatchers.IO) { c.secretVault.getSecretBySlotId(keyId) }
+            val result = c.providerRouter.adapterFor(provider).testConnection(provider, secret)
+            _providerTestResult.value = provider.id to result
+            withContext(Dispatchers.IO) {
+                c.secretVault.recordHealthPing(
+                    providerId = provider.id,
+                    keyId = keyId,
+                    success = result.success,
+                    latencyMs = result.latencyMs,
+                    httpStatus = result.httpStatus,
+                    errorMessage = if (result.success) null else result.message
+                )
+                refreshVaultStateLocked()
+            }
+        }
+    }
+
+    fun pingAllVaultCredentials() {
+        viewModelScope.launch {
+            _vaultState.value = _vaultState.value.copy(isPingingAll = true)
+            try {
+                val allProviders = providers.value.associateBy { it.id }
+                val activeCreds = withContext(Dispatchers.IO) {
+                    c.secretVault.listCredentials(knownProviderIds = allProviders.keys.toList())
+                        .filter { it.status != com.example.core.storage.KeySlotStatus.REVOKED }
+                }
+                var okCount = 0
+                for (cred in activeCreds) {
+                    val prov = allProviders[cred.providerId] ?: continue
+                    val secret = withContext(Dispatchers.IO) { c.secretVault.getSecretBySlotId(cred.id) }
+                    val res = c.providerRouter.adapterFor(prov).testConnection(prov, secret)
+                    if (res.success) okCount++
+                    withContext(Dispatchers.IO) {
+                        c.secretVault.recordHealthPing(
+                            providerId = prov.id,
+                            keyId = cred.id,
+                            success = res.success,
+                            latencyMs = res.latencyMs,
+                            httpStatus = res.httpStatus,
+                            errorMessage = if (res.success) null else res.message
+                        )
+                    }
+                }
+                withContext(Dispatchers.IO) { refreshVaultStateLocked() }
+                showBanner("Vault health check: $okCount/${activeCreds.size} key(s) healthy.")
+            } finally {
+                _vaultState.value = _vaultState.value.copy(isPingingAll = false)
             }
         }
     }
@@ -1657,11 +1823,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun launchAgentRun(session: TaskSession, ws: Workspace, profile: ProviderProfile) {
         activeAgentJob?.cancel()
         AgentForegroundService.notifyRunning(app, session.title, "Step ${session.stepCount + 1} • ${profile.modelName}")
-        val apiKey = c.secretVault.getApiKey(profile.id)
+        val (selectedVaultKeyId, apiKey) = c.secretVault.resolveActiveApiKey(profile.id, advanceRotation = true)
+        var lastRecordedTokens = session.usage.totalTokens
 
         val persistence = object : AgentPersistence {
             override suspend fun saveSession(session: TaskSession) {
                 with(EntityMappers) { db.sessionDao().upsert(session.toEntity()) }
+                val delta = (session.usage.totalTokens - lastRecordedTokens).toLong()
+                if (delta > 0L) {
+                    lastRecordedTokens = session.usage.totalTokens
+                    c.secretVault.recordTokenUsage(profile.id, selectedVaultKeyId, delta)
+                }
             }
 
             override suspend fun appendMessage(message: AgentMessage) {

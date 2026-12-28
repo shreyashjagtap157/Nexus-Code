@@ -1,6 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Keyboard
@@ -80,28 +86,71 @@ fun StatusBadge(status: SessionStatus, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun OfflineBanner(modifier: Modifier = Modifier) {
+fun OfflineBanner(
+    modifier: Modifier = Modifier,
+    onOpenAst: (() -> Unit)? = null,
+    onOpenRag: (() -> Unit)? = null,
+    onOpenSnippets: (() -> Unit)? = null,
+    onOpenGit: (() -> Unit)? = null
+) {
     val ext = LocalAnvilColors.current
+    val hasQuickActions = onOpenAst != null || onOpenRag != null || onOpenSnippets != null || onOpenGit != null
     Surface(
         color = ext.warningContainer,
         modifier = modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.WifiOff,
-                contentDescription = "Offline mode",
-                tint = ext.warning,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = "Offline — local browsing, editing, review, and journal still work.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WifiOff,
+                    contentDescription = "Offline mode",
+                    tint = ext.warning,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Offline — local browsing, editing, review, and journal still work.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            if (hasQuickActions) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val chipActions = buildList {
+                        onOpenAst?.let { add("AST" to it) }
+                        onOpenRag?.let { add("RAG" to it) }
+                        onOpenSnippets?.let { add("Snippets" to it) }
+                        onOpenGit?.let { add("Git" to it) }
+                    }
+                    chipActions.forEach { (label, action) ->
+                        Surface(
+                            onClick = action,
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .border(1.dp, ext.warning.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                                .testTag("offline_chip_${label.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ext.warning,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -110,10 +159,21 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
 fun CollapsibleReasoningCard(
     reasoningText: String,
     initiallyExpanded: Boolean = false,
+    isStreaming: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val pulseAlpha = if (isStreaming) {
+        val transition = rememberInfiniteTransition(label = "reasoning_pulse")
+        val animated by transition.animateFloat(
+            initialValue = 0.3f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+            label = "reasoning_dot_alpha"
+        )
+        animated
+    } else 1f
     Surface(
         color = ext.reasoningContainer.copy(alpha = 0.55f),
         shape = RoundedCornerShape(12.dp),
@@ -136,8 +196,17 @@ fun CollapsibleReasoningCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
+                if (isStreaming) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(ext.reasoning.copy(alpha = pulseAlpha))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
-                    text = "Reasoning (${reasoningText.length} chars)",
+                    text = if (isStreaming) "Thinking… (${reasoningText.length} chars)" else "Reasoning (${reasoningText.length} chars)",
                     style = MaterialTheme.typography.labelLarge,
                     color = ext.reasoning,
                     modifier = Modifier.weight(1f)

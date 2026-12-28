@@ -19,7 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Check
@@ -59,6 +59,7 @@ import com.example.core.model.ProviderProfile
 import com.example.core.tools.DiffSummaryCalculator
 import com.example.ui.components.ChangedFilesChipRail
 import com.example.ui.components.DiffSummaryBar
+import com.example.ui.components.StudioEmptyState
 import com.example.ui.components.UnifiedDiffHunkCard
 import com.example.ui.theme.LocalAnvilColors
 
@@ -87,16 +88,12 @@ fun ReviewScreen(
     val selected = visibleChanges.find { it.id == selectedId } ?: visibleChanges.firstOrNull()
 
     if (pendingChanges.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(Icons.Outlined.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(48.dp))
-                Text("All caught up", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Every file edit, delete, move, or Git commit proposed by the agent appears here for review before touching disk.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            StudioEmptyState(
+                icon = Icons.AutoMirrored.Outlined.FactCheck,
+                title = "All caught up",
+                subtitle = "Every file edit, delete, move, or Git commit proposed by the agent appears here for review before touching disk."
+            )
         }
         return
     }

@@ -87,12 +87,11 @@ object DiffSummaryCalculator {
                     currentLines = buf
                 }
                 else -> {
-                    if (currentLines == null) {
-                        val buf = mutableListOf<String>()
-                        sections.add(currentPath to buf)
-                        currentLines = buf
+                    val buf = currentLines ?: mutableListOf<String>().also {
+                        sections.add(currentPath to it)
+                        currentLines = it
                     }
-                    currentLines!!.add(line)
+                    buf.add(line)
                 }
             }
         }

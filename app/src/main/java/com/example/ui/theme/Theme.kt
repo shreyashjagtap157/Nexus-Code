@@ -15,6 +15,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.core.model.GlassThemeConfig
 import com.example.core.model.ThemeMode
 
 data class AnvilExtendedColors(
@@ -75,6 +76,17 @@ private val LightExtended = AnvilExtendedColors(
 )
 
 val LocalAnvilColors = staticCompositionLocalOf { DarkExtended }
+val LocalUiStylePreset = staticCompositionLocalOf { com.example.core.model.UiStylePreset.OBSIDIAN_GLASS }
+val LocalGlassThemeConfig = staticCompositionLocalOf { GlassThemeConfig.Default }
+
+fun parseHexColorOrNull(hex: String?): Color? =
+    GlassThemeConfig.parseArgbLong(hex)?.let { Color(it) }
+
+fun GlassThemeConfig.resolveObsidianTintColor(fallback: Color = ObsidianSurface): Color =
+    parseHexColorOrNull(obsidianTintHex) ?: fallback
+
+fun GlassThemeConfig.resolveHairlineColor(fallback: Color): Color =
+    parseHexColorOrNull(hairlineAccentHex) ?: fallback
 
 private val DarkColorScheme = darkColorScheme(
     primary = CyanPrimary,
@@ -175,6 +187,8 @@ private val AnvilShapes = Shapes(
 fun AnvilCodeTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     themeAccent: com.example.core.model.ThemeAccent = com.example.core.model.ThemeAccent.CYAN,
+    stylePreset: com.example.core.model.UiStylePreset = com.example.core.model.UiStylePreset.OBSIDIAN_GLASS,
+    glassTheme: GlassThemeConfig = GlassThemeConfig.Default,
     dynamicColor: Boolean = false,
     highContrast: Boolean = false,
     content: @Composable () -> Unit
@@ -205,13 +219,57 @@ fun AnvilCodeTheme(
         else -> LightColorScheme.copy(primary = accentLight, primaryContainer = accentContainerLight)
     }
 
-    val extended = if (isDark) DarkExtended else LightExtended
+    val presetShapes = when (stylePreset) {
+        com.example.core.model.UiStylePreset.SWISS_MONO -> Shapes(
+            extraSmall = RoundedCornerShape(2.dp),
+            small = RoundedCornerShape(4.dp),
+            medium = RoundedCornerShape(6.dp),
+            large = RoundedCornerShape(8.dp),
+            extraLarge = RoundedCornerShape(10.dp)
+        )
+        com.example.core.model.UiStylePreset.EXPRESSIVE_FLUID -> Shapes(
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(16.dp),
+            medium = RoundedCornerShape(22.dp),
+            large = RoundedCornerShape(28.dp),
+            extraLarge = RoundedCornerShape(32.dp)
+        )
+        com.example.core.model.UiStylePreset.TACTICAL_HUD -> Shapes(
+            extraSmall = RoundedCornerShape(3.dp),
+            small = RoundedCornerShape(6.dp),
+            medium = RoundedCornerShape(10.dp),
+            large = RoundedCornerShape(12.dp),
+            extraLarge = RoundedCornerShape(16.dp)
+        )
+        com.example.core.model.UiStylePreset.OBSIDIAN_GLASS -> AnvilShapes
+    }
 
-    CompositionLocalProvider(LocalAnvilColors provides extended) {
+    val normalizedGlass = glassTheme.normalized()
+    val tintedExtended = if (isDark && !highContrast) {
+        val tint = normalizedGlass.resolveObsidianTintColor(DarkExtended.codeSurface)
+        val hairline = parseHexColorOrNull(normalizedGlass.hairlineAccentHex) ?: DarkExtended.borderSubtle
+        DarkExtended.copy(
+            codeSurface = tint.copy(alpha = 0.96f),
+            borderSubtle = hairline.copy(alpha = (normalizedGlass.hairlineOpacity / 100f).coerceIn(0.15f, 1.0f))
+        )
+    } else if (!isDark && !highContrast) {
+        val hairline = parseHexColorOrNull(normalizedGlass.hairlineAccentHex) ?: LightExtended.borderSubtle
+        LightExtended.copy(
+            borderSubtle = hairline.copy(alpha = (normalizedGlass.hairlineOpacity / 100f).coerceIn(0.18f, 1.0f))
+        )
+    } else {
+        if (isDark) DarkExtended else LightExtended
+    }
+
+    CompositionLocalProvider(
+        LocalAnvilColors provides tintedExtended,
+        LocalUiStylePreset provides stylePreset,
+        LocalGlassThemeConfig provides normalizedGlass
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AnvilTypography,
-            shapes = AnvilShapes,
+            shapes = presetShapes,
             content = content
         )
     }

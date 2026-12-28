@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,21 +14,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachMoney
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +48,8 @@ import com.example.core.model.ProviderPricingRate
 import com.example.core.model.ProviderProfile
 import com.example.core.tools.AnalyticsSnapshot
 import com.example.core.tools.SessionAnalyticsCalculator
+import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.StudioEmptyState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 
@@ -172,14 +169,8 @@ fun AnalyticsScreen(
 
         // Token Distribution Stacked Bar Chart
         item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Token Breakdown", style = MaterialTheme.typography.titleMedium)
                     val total = snapshot.totalTokens.coerceAtLeast(1).toFloat()
                     val trackBg = MaterialTheme.colorScheme.surfaceVariant
@@ -230,33 +221,18 @@ fun AnalyticsScreen(
 
         if (snapshot.byProvider.isEmpty()) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                ) {
-                    Text(
-                        "Run a task with any provider to see token distribution and estimated spend here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
+                StudioEmptyState(
+                    icon = Icons.Outlined.AttachMoney,
+                    title = "No provider usage yet",
+                    subtitle = "Run a task with any provider to see token distribution and estimated spend here."
+                )
             }
         } else {
             val maxProvTokens = snapshot.byProvider.maxOf { it.totalTokens }.coerceAtLeast(1).toFloat()
             items(snapshot.byProvider, key = { it.providerId }) { item ->
                 val provObj = providers.find { it.id == item.providerId }
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -317,17 +293,8 @@ fun AnalyticsScreen(
                 Text("Top Sessions by Tokens", style = MaterialTheme.typography.titleMedium)
             }
             items(snapshot.activeSessionsWithUsage, key = { it.id }) { sess ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, ext.borderSubtle, RoundedCornerShape(12.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(sess.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("Step ${sess.stepCount} • ${sess.usage.inputTokens} in / ${sess.usage.outputTokens} out", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -353,13 +320,8 @@ private fun KpiCard(
     accent: Color,
     modifier: Modifier = Modifier
 ) {
-    val ext = LocalAnvilColors.current
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    GlassSurfaceCard(modifier = modifier, accentBorder = accent.copy(alpha = 0.28f)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 value,

@@ -46,9 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,7 +68,7 @@ fun TerminalDrawer(
     onDismiss: () -> Unit
 ) {
     val ext = LocalAnvilColors.current
-    val clipboard = LocalClipboardManager.current
+    val copyToClipboard = rememberCopyToClipboard()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var input by remember { mutableStateOf("") }
 
@@ -227,7 +225,7 @@ fun TerminalDrawer(
                                     .horizontalScroll(rememberScrollState())
                             )
                             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                IconButton(onClick = { clipboard.setText(AnnotatedString(entry.output)) }) {
+                                IconButton(onClick = { copyToClipboard(entry.output, "Terminal output") }) {
                                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy output", modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(onClick = { input = entry.commandLine; onRunCommand(entry.commandLine) }) {

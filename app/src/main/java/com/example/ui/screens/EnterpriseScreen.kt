@@ -35,7 +35,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SecondaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -50,10 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,6 +74,9 @@ import com.example.enterprise.SwarmOrchestrator
 import com.example.enterprise.SwarmVote
 import com.example.enterprise.VectorRagEngine
 import com.example.enterprise.ZeroTrustVault
+import com.example.ui.components.ComplexityDistributionBar
+import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.rememberCopyToClipboard
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +99,7 @@ fun EnterpriseScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val copyToClipboard = rememberCopyToClipboard()
     val scope = rememberCoroutineScope()
     val ext = LocalAnvilColors.current
 
@@ -122,10 +123,12 @@ fun EnterpriseScreen(
     var crashInput by remember { mutableStateOf("") }
     var crashOutput by remember { mutableStateOf<String?>(null) }
     var sbomPreview by remember { mutableStateOf<String?>(null) }
+    var complexityCounts by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+    var auditStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var isBusy by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
+        SecondaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
             Tab(tab == 0, { tab = 0 }, text = { Text("Hub (112)") }, icon = { Icon(Icons.Outlined.Dashboard, null, Modifier.size(16.dp)) })
             Tab(tab == 1, { tab = 1 }, text = { Text("Code Intel") }, icon = { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp)) })
             Tab(tab == 2, { tab = 2 }, text = { Text("RAG Search") }, icon = { Icon(Icons.Outlined.Search, null, Modifier.size(16.dp)) })
@@ -149,12 +152,8 @@ fun EnterpriseScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth().border(1.dp, ext.borderSubtle, RoundedCornerShape(14.dp))
-                        ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Enterprise Command Hub", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
                                     "$liveCount LIVE • $hybridCount HYBRID • $boundedCount PLATFORM-BOUNDED (${EnterpriseCatalog.all.size} total)",
@@ -184,12 +183,13 @@ fun EnterpriseScreen(
                                         Text("Run Local CI")
                                     }
                                     OutlinedButton(onClick = {
-                                        telemetryJson = ReliabilityTelemetrySuite.buildTelemetryBundle(
+                                        val bundle = ReliabilityTelemetrySuite.buildTelemetryBundle(
                                             workspaceName = workspace?.name ?: "none",
                                             activeProviderCount = providersCount,
                                             auditEntryCount = ZeroTrustVault.getAuditChain().size
                                         )
-                                        clipboard.setText(AnnotatedString(telemetryJson!!))
+                                        telemetryJson = bundle
+                                        copyToClipboard(bundle, "Telemetry Bundle")
                                         onShowMessage("Redacted telemetry bundle copied.")
                                     }) {
                                         Icon(Icons.Outlined.Memory, null, Modifier.size(16.dp))
@@ -292,6 +292,10 @@ fun EnterpriseScreen(
                                 scope.launch {
                                     astReport = withContext(Dispatchers.IO) {
                                         val g = AstSymbolIndexer.indexWorkspace(dir)
+                                        val low = g.symbols.count { it.complexity <= 3 }
+                                        val med = g.symbols.count { it.complexity in 4..8 }
+                                        val high = g.symbols.count { it.complexity > 8 }
+                                        complexityCounts = Triple(low, med, high)
                                         val topComplex = g.symbols.filter { it.complexity > 1 }.sortedByDescending { it.complexity }.take(12)
                                         buildList {
                                             add("Indexed ${g.symbols.size} symbols across ${g.importsByFile.size} file(s), ${g.edges.size} call edge(s).")
@@ -344,6 +348,15 @@ fun EnterpriseScreen(
                             }) { Text("Syntax Lint") }
                         }
                     }
+                    complexityCounts?.let { (low, med, high) ->
+                        item {
+                            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                                Text("Cyclomatic Complexity Distribution", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.height(6.dp))
+                                ComplexityDistributionBar(lowCount = low, mediumCount = med, highCount = high)
+                            }
+                        }
+                    }
                     items(astReport) { line ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainer,
@@ -380,7 +393,7 @@ fun EnterpriseScreen(
                             }) { Text("Index & Search") }
                             OutlinedButton(onClick = {
                                 val assembled = VectorRagEngine.assembleSmartPrompt(ragQuery)
-                                clipboard.setText(AnnotatedString(assembled))
+                                copyToClipboard(assembled, "RAG Context")
                                 onShowMessage("Smart prompt context copied (${assembled.length} chars).")
                             }) { Text("Copy Context") }
                             if (indexedChunkCount > 0) {
@@ -486,6 +499,27 @@ fun EnterpriseScreen(
                                         .onFailure { onShowMessage("Export failed: ${it.message}") }
                                 }
                             }) { Text("Air-Gap Export") }
+                            OutlinedButton(onClick = {
+                                val res = ZeroTrustVault.verifyAuditChain()
+                                auditStatus = res
+                                onShowMessage("Audit chain: ${if (res.first) "INTACT" else "BROKEN"}")
+                            }) { Text("Verify Audit Chain") }
+                        }
+                    }
+
+                    auditStatus?.let { (intact, detail) ->
+                        item {
+                            GlassSurfaceCard(
+                                accentBorder = if (intact) ext.success.copy(alpha = 0.6f) else ext.danger.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (intact) "SHA-256 Audit Chain: INTACT" else "SHA-256 Audit Chain: BROKEN",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (intact) ext.success else ext.danger
+                                )
+                                Text(detail, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp)
+                            }
                         }
                     }
 
@@ -611,8 +645,9 @@ fun EnterpriseScreen(
                                 Text("CycloneDX SBOM & Compliance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 OutlinedButton(onClick = {
                                     val dir = rootDir ?: run { onShowMessage("Open a workspace first."); return@OutlinedButton }
-                                    sbomPreview = AutonomousCiSuite.exportCycloneDxJson(dir, workspace?.name ?: "workspace")
-                                    clipboard.setText(AnnotatedString(sbomPreview!!))
+                                    val generated = AutonomousCiSuite.exportCycloneDxJson(dir, workspace?.name ?: "workspace")
+                                    sbomPreview = generated
+                                    copyToClipboard(generated, "CycloneDX SBOM")
                                     onShowMessage("CycloneDX SBOM JSON copied.")
                                 }) { Text("Generate & Copy SBOM JSON") }
                                 sbomPreview?.let {

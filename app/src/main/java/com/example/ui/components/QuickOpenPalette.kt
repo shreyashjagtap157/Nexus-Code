@@ -70,28 +70,29 @@ fun QuickOpenPaletteDialog(
                 else -> action.category !in setOf("File", "Symbol", "Workspace", "Provider", "Providers")
             }
         }
-        val ranked = if (q.isEmpty()) {
+        val ranked: List<Pair<CommandAction, String?>> = if (q.isEmpty()) {
             byCategory.sortedByDescending { act ->
                 if (act.category == "File" && act.subtitle in recentFilePaths) {
                     100 - recentFilePaths.indexOf(act.subtitle)
                 } else 0
-            }
+            }.map { it to null }
         } else {
             byCategory.mapNotNull { act ->
                 val titleL = act.title.lowercase()
                 val subL = act.subtitle.lowercase()
                 val catL = act.category.lowercase()
-                val score = when {
-                    titleL == q -> 100
-                    titleL.startsWith(q) -> 80
-                    titleL.contains(q) -> 60
-                    subL.contains(q) -> 40
-                    catL.contains(q) -> 20
+                val (score, badge) = when {
+                    titleL == q -> 100 to "EXACT"
+                    titleL.startsWith(q) -> 80 to "PREFIX"
+                    titleL.contains(q) -> 60 to "MATCH"
+                    subL.contains(q) -> 40 to "PATH"
+                    catL.contains(q) -> 20 to "GROUP"
+                    isFuzzySubsequence(q, titleL) -> 30 to "FUZZY"
                     else -> return@mapNotNull null
                 }
                 val recentBonus = if (act.category == "File" && act.subtitle in recentFilePaths) 15 else 0
-                act to (score + recentBonus)
-            }.sortedByDescending { it.second }.map { it.first }
+                Triple(act, score + recentBonus, badge)
+            }.sortedByDescending { it.second }.map { it.first to it.third }
         }
         ranked
     }
@@ -169,7 +170,7 @@ fun QuickOpenPaletteDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
-                    items(filtered, key = { it.id }) { action ->
+                    items(filtered, key = { it.first.id }) { (action, matchBadge) ->
                         val isRecent = action.category == "File" && action.subtitle in recentFilePaths
                         Row(
                             modifier = Modifier
@@ -208,6 +209,30 @@ fun QuickOpenPaletteDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (matchBadge != null) {
+                                Surface(
+                                    color = when (matchBadge) {
+                                        "EXACT" -> ext.successContainer
+                                        "PREFIX" -> MaterialTheme.colorScheme.primaryContainer
+                                        else -> MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = matchBadge,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when (matchBadge) {
+                                            "EXACT" -> ext.success
+                                            "PREFIX" -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             if (action.shortcut.isNotBlank()) {
                                 Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(6.dp)) {
                                     Text(
@@ -236,4 +261,17 @@ fun QuickOpenPaletteDialog(
             }
         }
     }
+}
+
+internal fun isFuzzySubsequence(query: String, target: String): Boolean {
+    if (query.isEmpty()) return true
+    var qi = 0
+    val qLower = query.lowercase()
+    for (ch in target) {
+        if (ch.lowercaseChar() == qLower[qi]) {
+            qi++
+            if (qi == qLower.length) return true
+        }
+    }
+    return false
 }

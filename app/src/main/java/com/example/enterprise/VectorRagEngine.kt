@@ -243,8 +243,8 @@ object VectorRagEngine {
     fun computeFileHeatmap(query: String, chunks: List<CodeChunk> = getAllChunks()): List<FileHeatmapEntry> {
         val ranked = hybridSearch(query, chunks, topK = 50, expandQuery = true)
         return ranked.groupBy { it.chunk.path }
-            .map { (path, items) ->
-                val best = items.maxByOrNull { it.hybridScore }!!
+            .mapNotNull { (path, items) ->
+                val best = items.maxByOrNull { it.hybridScore } ?: return@mapNotNull null
                 FileHeatmapEntry(path, best.hybridScore.toFloat().coerceIn(0f, 1f), best.chunk.label)
             }
             .sortedByDescending { it.relevance }
