@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallMerge
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -64,6 +65,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.ui.text.input.TextFieldValue
+import com.example.core.agent.ReviewFindingCategory
+import com.example.core.agent.ReviewFindingSeverity
+import com.example.core.agent.StagedReviewFinding
+import com.example.core.model.ProviderProfile
 import com.example.core.model.Workspace
 import com.example.core.tools.DiffSummaryCalculator
 import com.example.enterprise.BlameLine
@@ -74,6 +86,8 @@ import com.example.ui.GitUiState
 import com.example.ui.components.ChangedFilesChipRail
 import com.example.ui.components.DiffSummaryBar
 import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.GraphicalConflictResolverDialog
+import com.example.ui.components.MaskedCredentialField
 import com.example.ui.components.StudioEmptyState
 import com.example.ui.components.SyntaxHighlightedDiffBlock
 import com.example.ui.components.rememberCopyToClipboard
@@ -84,6 +98,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GitScreen(
     workspace: Workspace?,
@@ -102,7 +117,28 @@ fun GitScreen(
     onStashCreate: (String) -> Unit,
     onStashApply: (String, Boolean) -> Unit,
     onStashDrop: (String) -> Unit,
-    onCreateTag: (String, String) -> Unit
+    onCreateTag: (String, String) -> Unit,
+    onOpenFileAtLine: (String, Int) -> Unit = { _, _ -> },
+    onAskAgentToFix: (String) -> Unit = {},
+    onRunStagedAudit: () -> Unit = {},
+    onClearStagedAudit: () -> Unit = {},
+    onToggleRemoteGit: (Boolean) -> Unit = {},
+    onSaveRemoteConfig: (String, String, String) -> Unit = { _, _, _ -> },
+    onClearRemoteToken: () -> Unit = {},
+    onFetchRemote: () -> Unit = {},
+    onPullAndMerge: () -> Unit = {},
+    onPushRemote: () -> Unit = {},
+    onResolveConflict: (String, Int, EnterpriseGitExtras.ConflictResolution) -> Unit = { _, _, _ -> },
+    onResolveConflictCustom: (String, Int, String) -> Unit = { _, _, _ -> },
+    onCreateBranchAtCommit: (String, String) -> Unit = { _, _ -> },
+    onCherryPickCommit: (String) -> Unit = {},
+    providers: List<ProviderProfile> = emptyList(),
+    onSelectAuditProvider: (String) -> Unit = {},
+    onToggleAutoAudit: (Boolean) -> Unit = {},
+    onDismissConflictPrompt: () -> Unit = {},
+    onOpenConflictPrompt: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onCompleteMergeCommit: () -> Unit = {}
 ) {
     val ext = LocalAnvilColors.current
     val copyToClipboard = rememberCopyToClipboard()
@@ -114,7 +150,10 @@ fun GitScreen(
     var discardTarget by remember { mutableStateOf<String?>(null) }
     var blameTarget by remember { mutableStateOf<Pair<String, List<BlameLine>>?>(null) }
     var secretScanReport by remember { mutableStateOf<String?>(null) }
-    var conflictRefreshTick by remember { mutableIntStateOf(0) }
+    var auditCategoryFilter by remember { mutableStateOf<ReviewFindingCategory?>(null) }
+    var pendingRemoteOp by remember { mutableStateOf<String?>(null) }
+    var pendingUnsafeCommitMsg by remember { mutableStateOf<String?>(null) }
+    var initialConflictFile by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(gitState.aiCommitDraft) {
         if (gitState.aiCommitDraft.isNotBlank()) {
@@ -136,8 +175,101 @@ fun GitScreen(
     }
 
     val repoDir = remember(workspace.rootPath) { File(workspace.rootPath) }
-    val conflicts = remember(repoDir, gitState.status, conflictRefreshTick) {
-        EnterpriseGitExtras.scanWorkspaceConflicts(repoDir)
+    val activeConflicts = remember(repoDir, gitState.status, gitState.mergeConflicts) {
+        gitState.mergeConflicts.ifEmpty { EnterpriseGitExtras.scanWorkspaceConflicts(repoDir) }
+    }
+
+    pendingUnsafeCommitMsg?.let { candidateMsg ->
+        val blockedByAudit = gitState.stagedAuditReport?.verdict == "BLOCK"
+        val criticalCount = gitState.stagedAuditReport?.findings?.count {
+            it.severity == ReviewFindingSeverity.CRITICAL || it.severity == ReviewFindingSeverity.HIGH
+        } ?: 0
+        AlertDialog(
+            onDismissRequest = { pendingUnsafeCommitMsg = null },
+            title = { Text("Pre-Commit Safety Gate") },
+            text = {
+                Text(
+                    buildString {
+                        if (activeConflicts.isNotEmpty()) {
+                            append("${activeConflicts.size} unresolved merge conflict block(s) still exist in the workspace.\n")
+                        }
+                        if (blockedByAudit) {
+                            append("The autonomous staged audit returned verdict BLOCK with $criticalCount critical/high finding(s) across security, memory leaks, or correctness.")
+                        }
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingUnsafeCommitMsg = null
+                    onCommit(candidateMsg)
+                    commitMessage = ""
+                    secretScanReport = null
+                }) { Text("Commit Anyway") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (blockedByAudit) {
+                        TextButton(onClick = {
+                            pendingUnsafeCommitMsg = null
+                            val first = gitState.stagedAuditReport.findings.firstOrNull()
+                            val detail = first?.let { "${it.filePath}:${it.lineNumber ?: 1} (${it.title})" }.orEmpty()
+                            onAskAgentToFix("Resolve the blocking findings from the staged Git security & quality review before committing: $detail")
+                        }) { Text("Fix w/ Agent") }
+                    }
+                    TextButton(onClick = { pendingUnsafeCommitMsg = null }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    if (gitState.pendingConflictPrompt && (activeConflicts.isNotEmpty() || gitState.isMergingState)) {
+        GraphicalConflictResolverDialog(
+            conflicts = activeConflicts,
+            currentBranch = gitState.status?.branch,
+            isMergingState = gitState.isMergingState,
+            initialFilePath = initialConflictFile,
+            onResolveStandard = { path, blockIdx, res ->
+                onResolveConflict(path, blockIdx, res)
+            },
+            onResolveCustom = { path, blockIdx, customText ->
+                onResolveConflictCustom(path, blockIdx, customText)
+            },
+            onOpenInEditor = onOpenFileAtLine,
+            onAskAiAgent = onAskAgentToFix,
+            onCompleteMergeCommit = onCompleteMergeCommit,
+            onDismiss = {
+                initialConflictFile = null
+                onDismissConflictPrompt()
+            }
+        )
+    }
+
+    pendingRemoteOp?.let { op ->
+        val (title, body, actionLabel) = when (op) {
+            "FETCH" -> Triple("Fetch Remote Origin?", "Fetch latest branch references from '${gitState.remoteUrl.ifBlank { "origin" }}' via HTTPS?", "Fetch")
+            "PULL" -> Triple("Pull & Auto-Merge?", "Fetch origin and auto-merge updates into '${gitState.status?.branch ?: "HEAD"}'. Any conflicts will pause for interactive resolution.", "Pull & Merge")
+            "SYNC" -> Triple("Sync with GitHub?", "Fetch, pull & auto-merge updates into '${gitState.status?.branch ?: "HEAD"}', then push ahead commits (non-force) if merge is clean.", "Sync Now")
+            else -> Triple("Push Branch (Non-Force)?", "Push local commits on '${gitState.status?.branch ?: "HEAD"}' to '${gitState.remoteUrl.ifBlank { "origin" }}' without force.", "Push")
+        }
+        AlertDialog(
+            onDismissRequest = { pendingRemoteOp = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                Button(onClick = {
+                    val chosen = op
+                    pendingRemoteOp = null
+                    when (chosen) {
+                        "FETCH" -> onFetchRemote()
+                        "PULL" -> onPullAndMerge()
+                        "SYNC" -> onSyncNow()
+                        else -> onPushRemote()
+                    }
+                }) { Text(actionLabel) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoteOp = null }) { Text("Cancel") } }
+        )
     }
 
     blameTarget?.let { (filePath, lines) ->
@@ -328,6 +460,7 @@ fun GitScreen(
             Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Branches") })
             Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("Stash (${gitState.stashes.size})") })
             Tab(selected = tab == 5, onClick = { tab = 5 }, text = { Text("Tags (${gitState.tags.size})") })
+            Tab(selected = tab == 6, onClick = { tab = 6 }, text = { Text("Sync") }, modifier = Modifier.testTag("git_tab_sync"))
         }
 
         when (tab) {
@@ -388,49 +521,110 @@ fun GitScreen(
                             }
                         }
                     }
-                    if (conflicts.isNotEmpty()) {
+                    if (activeConflicts.isNotEmpty()) {
                         item {
                             GlassSurfaceCard(
                                 accentBorder = ext.danger.copy(alpha = 0.6f),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().testTag("git_conflicts_card")
                             ) {
-                                Text(
-                                    "Merge Conflicts Detected (${conflicts.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ext.danger,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                conflicts.forEachIndexed { idx, block: MergeConflictBlock ->
-                                    val blockIdxInFile = conflicts.take(idx).count { it.filePath == block.filePath }
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        "Merge Conflicts Detected (${activeConflicts.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ext.danger,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    FilledTonalButton(
+                                        onClick = {
+                                            initialConflictFile = activeConflicts.firstOrNull()?.filePath
+                                            onOpenConflictPrompt()
+                                        },
+                                        modifier = Modifier.testTag("git_open_visual_conflict_workbench")
+                                    ) {
+                                        Text("Visual Workbench")
+                                    }
+                                }
+                                activeConflicts.forEachIndexed { idx, block: MergeConflictBlock ->
+                                    val blockIdxInFile = activeConflicts.take(idx).count { it.filePath == block.filePath }
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text("${block.filePath}:${block.startLine}", fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                        Text("OURS: ${block.ours.take(120)}", fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = ext.diffAddText)
-                                        Text("THEIRS: ${block.theirs.take(120)}", fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = ext.warning)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                            Text(
+                                                "${block.filePath}:${block.startLine}",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(onClick = { onOpenFileAtLine(block.filePath, block.startLine) }) {
+                                                Text("Open")
+                                            }
+                                        }
+                                        Text("OURS (${block.oursLabel}): ${block.ours.take(140)}", fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = ext.diffAddText)
+                                        Text("THEIRS (${block.theirsLabel}): ${block.theirs.take(140)}", fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = ext.warning)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             OutlinedButton(onClick = {
-                                                resolveConflictInFile(repoDir, block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.OURS)
-                                                conflictRefreshTick++
-                                                onRefresh()
+                                                onResolveConflict(block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.OURS)
                                             }) { Text("Ours") }
                                             OutlinedButton(onClick = {
-                                                resolveConflictInFile(repoDir, block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.THEIRS)
-                                                conflictRefreshTick++
-                                                onRefresh()
+                                                onResolveConflict(block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.THEIRS)
                                             }) { Text("Theirs") }
                                             OutlinedButton(onClick = {
-                                                resolveConflictInFile(repoDir, block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.BOTH)
-                                                conflictRefreshTick++
-                                                onRefresh()
+                                                onResolveConflict(block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.BOTH)
                                             }) { Text("Both") }
+                                            OutlinedButton(onClick = {
+                                                onResolveConflict(block.filePath, blockIdxInFile, EnterpriseGitExtras.ConflictResolution.THEIRS_THEN_OURS)
+                                            }) { Text("Theirs→Ours") }
+                                            FilledTonalButton(onClick = {
+                                                initialConflictFile = block.filePath
+                                                onOpenConflictPrompt()
+                                            }) { Text("Visual Edit") }
                                         }
                                     }
-                                    if (idx < conflicts.lastIndex) Spacer(Modifier.height(4.dp))
+                                    if (idx < activeConflicts.lastIndex) Spacer(Modifier.height(4.dp))
                                 }
                             }
                         }
+                    } else if (gitState.isMergingState) {
+                        item {
+                            GlassSurfaceCard(
+                                accentBorder = ext.success.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth().testTag("git_merge_ready_card")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Merge Ready to Finalize", style = MaterialTheme.typography.titleSmall, color = ext.success, fontWeight = FontWeight.Bold)
+                                        Text("All conflict markers resolved. Complete the merge commit cleanly.", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Button(
+                                        onClick = onCompleteMergeCommit,
+                                        modifier = Modifier.testTag("git_complete_merge_button")
+                                    ) { Text("Complete Merge") }
+                                }
+                            }
+                        }
+                    }
+                    item {
+                        StagedAiAuditCard(
+                            stagedCount = st?.staged.orEmpty().size,
+                            isAuditing = gitState.isAuditingStaged,
+                            autoAuditOnStage = gitState.autoAuditOnStage,
+                            providers = providers,
+                            selectedProviderId = gitState.selectedAuditProviderId,
+                            report = gitState.stagedAuditReport,
+                            selectedCategory = auditCategoryFilter,
+                            onSelectCategory = { auditCategoryFilter = it },
+                            onSelectProvider = onSelectAuditProvider,
+                            onToggleAutoAudit = onToggleAutoAudit,
+                            onRunAudit = onRunStagedAudit,
+                            onClearAudit = onClearStagedAudit,
+                            onOpenFindingLocation = onOpenFileAtLine,
+                            onAskAgentToFix = onAskAgentToFix,
+                            onUnstageFile = { path -> onUnstage(listOf(path)) }
+                        )
                     }
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -444,10 +638,15 @@ fun GitScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(
                                     onClick = {
-                                        if (commitMessage.isNotBlank()) {
-                                            onCommit(commitMessage.trim())
-                                            commitMessage = ""
-                                            secretScanReport = null
+                                        val msg = commitMessage.trim()
+                                        if (msg.isNotBlank()) {
+                                            if (gitState.stagedAuditReport?.verdict == "BLOCK" || activeConflicts.isNotEmpty()) {
+                                                pendingUnsafeCommitMsg = msg
+                                            } else {
+                                                onCommit(msg)
+                                                commitMessage = ""
+                                                secretScanReport = null
+                                            }
                                         }
                                     },
                                     enabled = commitMessage.isNotBlank(),
@@ -597,7 +796,15 @@ fun GitScreen(
                         item {
                             com.example.ui.components.BranchGraphView(
                                 nodes = dagNodes,
-                                onSelectCommit = { onLoadCommitDetail(it.fullId) }
+                                currentBranch = gitState.status?.branch,
+                                branches = gitState.branches,
+                                onSelectCommit = { onLoadCommitDetail(it.fullId) },
+                                onCreateBranchAtCommit = { commitId, branchName ->
+                                    onCreateBranchAtCommit(branchName, commitId)
+                                },
+                                onCherryPickCommit = onCherryPickCommit,
+                                onCheckoutBranch = { branchName -> onCheckoutBranch(branchName, false) },
+                                onMergeBranch = onMergeBranch
                             )
                         }
                     } else {
@@ -727,6 +934,23 @@ fun GitScreen(
                     }
                 }
             }
+            6 -> {
+                GitRemoteSyncTab(
+                    workspace = workspace,
+                    gitState = gitState,
+                    activeConflictsCount = activeConflicts.size,
+                    onToggleRemoteGit = onToggleRemoteGit,
+                    onSaveConfig = onSaveRemoteConfig,
+                    onClearToken = onClearRemoteToken,
+                    onRequestFetch = { pendingRemoteOp = "FETCH" },
+                    onRequestPullMerge = { pendingRemoteOp = "PULL" },
+                    onRequestSyncNow = { pendingRemoteOp = "SYNC" },
+                    onRequestPush = { pendingRemoteOp = "PUSH" },
+                    onJumpToConflicts = {
+                        if (activeConflicts.isNotEmpty()) onOpenConflictPrompt() else tab = 0
+                    }
+                )
+            }
         }
     }
 }
@@ -788,17 +1012,370 @@ private fun GitFileRow(
     }
 }
 
-private fun resolveConflictInFile(
-    repoDir: File,
-    relativePath: String,
-    blockIndex: Int,
-    resolution: EnterpriseGitExtras.ConflictResolution
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StagedAiAuditCard(
+    stagedCount: Int,
+    isAuditing: Boolean,
+    autoAuditOnStage: Boolean,
+    providers: List<ProviderProfile>,
+    selectedProviderId: String?,
+    report: com.example.core.agent.StagedGitReviewReport?,
+    selectedCategory: ReviewFindingCategory?,
+    onSelectCategory: (ReviewFindingCategory?) -> Unit,
+    onSelectProvider: (String) -> Unit,
+    onToggleAutoAudit: (Boolean) -> Unit,
+    onRunAudit: () -> Unit,
+    onClearAudit: () -> Unit,
+    onOpenFindingLocation: (String, Int) -> Unit,
+    onAskAgentToFix: (String) -> Unit,
+    onUnstageFile: (String) -> Unit
 ) {
-    runCatching {
-        val file = File(repoDir, relativePath).canonicalFile
-        if (file.path.startsWith(repoDir.canonicalPath) && file.exists()) {
-            val resolved = EnterpriseGitExtras.resolveMergeConflictBlock(file.readText(), blockIndex, resolution)
-            file.writeText(resolved)
+    val ext = LocalAnvilColors.current
+    val effectiveProviderId = selectedProviderId
+        ?: providers.firstOrNull { it.isDefault }?.id
+        ?: providers.firstOrNull()?.id
+    GlassSurfaceCard(
+        accentBorder = when (report?.verdict) {
+            "BLOCK" -> ext.danger.copy(alpha = 0.6f)
+            "WARNINGS" -> ext.warning.copy(alpha = 0.6f)
+            "PASS" -> ext.success.copy(alpha = 0.6f)
+            else -> null
+        },
+        modifier = Modifier.fillMaxWidth().testTag("git_staged_audit_card")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Autonomous Staged Code Audit", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Static + AI review for security, memory leaks & style ($stagedCount staged)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                onClick = onRunAudit,
+                enabled = stagedCount > 0 && !isAuditing,
+                modifier = Modifier.testTag("git_run_staged_audit")
+            ) {
+                if (isAuditing) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(if (isAuditing) "Auditing…" else "Audit")
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Auto-audit when staging files",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = autoAuditOnStage,
+                onCheckedChange = onToggleAutoAudit,
+                modifier = Modifier.testTag("git_auto_audit_switch")
+            )
+        }
+        if (providers.size > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                providers.forEach { p ->
+                    androidx.compose.material3.FilterChip(
+                        selected = p.id == effectiveProviderId,
+                        onClick = { onSelectProvider(p.id) },
+                        label = { Text(p.displayName, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    )
+                }
+            }
+        }
+        if (report != null) {
+            val verdictColor = when (report.verdict) {
+                "BLOCK" -> ext.danger
+                "WARNINGS" -> ext.warning
+                else -> ext.success
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = verdictColor.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                    Text(
+                        report.verdict,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = verdictColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Text(
+                    "${report.providerName} • ${report.usage.totalTokens} tok",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = onClearAudit) { Text("Clear") }
+            }
+            Text(report.summary, style = MaterialTheme.typography.bodySmall)
+            if (report.findings.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    androidx.compose.material3.FilterChip(
+                        selected = selectedCategory == null,
+                        onClick = { onSelectCategory(null) },
+                        label = { Text("All (${report.findings.size})", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    ReviewFindingCategory.entries.forEach { cat ->
+                        val count = report.findings.count { it.category == cat }
+                        if (count > 0) {
+                            androidx.compose.material3.FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { onSelectCategory(if (selectedCategory == cat) null else cat) },
+                                label = { Text("${cat.label} ($count)", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+                val visibleFindings = remember(report, selectedCategory) {
+                    if (selectedCategory == null) report.findings else report.findings.filter { it.category == selectedCategory }
+                }
+                visibleFindings.forEach { f: StagedReviewFinding ->
+                    val sevTint = when (f.severity) {
+                        ReviewFindingSeverity.CRITICAL, ReviewFindingSeverity.HIGH -> ext.danger
+                        ReviewFindingSeverity.MEDIUM -> ext.warning
+                        ReviewFindingSeverity.LOW -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, sevTint.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "${f.severity.name} • ${f.category.label}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = sevTint
+                                )
+                                Text(
+                                    text = f.lineNumber?.let { "${f.filePath}:$it" } ?: f.filePath,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Text(f.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            if (f.description.isNotBlank()) {
+                                Text(f.description, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (f.remediation.isNotBlank()) {
+                                Text("Fix: ${f.remediation}", style = MaterialTheme.typography.labelSmall, color = ext.success)
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (f.filePath.isNotBlank()) {
+                                    OutlinedButton(onClick = { onOpenFindingLocation(f.filePath, f.lineNumber ?: 1) }) {
+                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Open")
+                                    }
+                                    OutlinedButton(onClick = { onUnstageFile(f.filePath) }) {
+                                        Text("Unstage")
+                                    }
+                                }
+                                FilledTonalButton(onClick = {
+                                    val loc = f.lineNumber?.let { "${f.filePath}:$it" } ?: f.filePath
+                                    onAskAgentToFix(
+                                        "Fix this staged Git review issue in $loc [${f.severity.name} ${f.category.label}]: ${f.title}. ${f.description} Recommended fix: ${f.remediation}"
+                                    )
+                                }) { Text("Fix w/ Agent") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GitRemoteSyncTab(
+    workspace: Workspace,
+    gitState: GitUiState,
+    activeConflictsCount: Int,
+    onToggleRemoteGit: (Boolean) -> Unit,
+    onSaveConfig: (String, String, String) -> Unit,
+    onClearToken: () -> Unit,
+    onRequestFetch: () -> Unit,
+    onRequestPullMerge: () -> Unit,
+    onRequestSyncNow: () -> Unit,
+    onRequestPush: () -> Unit,
+    onJumpToConflicts: () -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    var remoteUrlInput by remember(workspace.id, gitState.remoteUrl) { mutableStateOf(gitState.remoteUrl) }
+    var usernameInput by remember(workspace.id, gitState.gitUsername) { mutableStateOf(gitState.gitUsername) }
+    var patField by remember(workspace.id) { mutableStateOf(TextFieldValue("")) }
+
+    LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("GitHub HTTPS Remote Sync", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Opt-in per repo. Every fetch, pull+merge, sync, and non-force push asks confirmation.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = workspace.remoteGitEnabled,
+                        onCheckedChange = onToggleRemoteGit,
+                        modifier = Modifier.testTag("git_remote_optin_switch")
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            "Branch: ${gitState.status?.branch ?: "—"}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        color = if (gitState.aheadCount > 0) ext.diffAddBg.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            "↑${gitState.aheadCount} ahead • ↓${gitState.behindCount} behind",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            color = if (gitState.aheadCount > 0 || gitState.behindCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeConflictsCount > 0) {
+            item {
+                GlassSurfaceCard(accentBorder = ext.danger.copy(alpha = 0.6f), modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "$activeConflictsCount unresolved conflict block(s) block push.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = onJumpToConflicts) { Text("Resolve") }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Origin & Keystore Credentials", style = MaterialTheme.typography.titleSmall)
+                    OutlinedTextField(
+                        value = remoteUrlInput,
+                        onValueChange = { remoteUrlInput = it },
+                        label = { Text("Origin HTTPS URL") },
+                        placeholder = { Text("https://github.com/owner/repo.git") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("git_remote_url_input")
+                    )
+                    OutlinedTextField(
+                        value = usernameInput,
+                        onValueChange = { usernameInput = it },
+                        label = { Text("GitHub Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    MaskedCredentialField(
+                        value = patField,
+                        onValueChange = { patField = it },
+                        label = if (gitState.hasGitToken) "GitHub PAT (leave blank to keep ${gitState.tokenFingerprint})" else "GitHub Personal Access Token (PAT)",
+                        placeholder = "ghp_… or github_pat_…",
+                        providerHint = "github",
+                        allowOptionalLocal = gitState.hasGitToken,
+                        fieldTestTag = "git_remote_pat_input"
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = {
+                                onSaveConfig(remoteUrlInput.trim(), usernameInput.trim(), patField.text.trim())
+                                patField = TextFieldValue("")
+                            },
+                            modifier = Modifier.testTag("git_save_remote_button")
+                        ) { Text("Save Remote & PAT") }
+                        if (gitState.hasGitToken) {
+                            OutlinedButton(onClick = onClearToken) { Text("Clear PAT") }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Synchronization Actions", style = MaterialTheme.typography.titleSmall)
+                    if (gitState.isSyncingRemote) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onRequestSyncNow,
+                            enabled = workspace.remoteGitEnabled && !gitState.isSyncingRemote && activeConflictsCount == 0,
+                            modifier = Modifier.testTag("git_sync_now_button")
+                        ) { Text("Sync Now") }
+                        OutlinedButton(
+                            onClick = onRequestFetch,
+                            enabled = workspace.remoteGitEnabled && !gitState.isSyncingRemote,
+                            modifier = Modifier.testTag("git_fetch_button")
+                        ) { Text("Fetch") }
+                        FilledTonalButton(
+                            onClick = onRequestPullMerge,
+                            enabled = workspace.remoteGitEnabled && !gitState.isSyncingRemote,
+                            modifier = Modifier.testTag("git_pull_merge_button")
+                        ) { Text("Pull & Auto-Merge") }
+                        OutlinedButton(
+                            onClick = onRequestPush,
+                            enabled = workspace.remoteGitEnabled && !gitState.isSyncingRemote && activeConflictsCount == 0,
+                            modifier = Modifier.testTag("git_push_button")
+                        ) { Text("Push") }
+                    }
+                    gitState.lastSyncSummary?.let { summary ->
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                summary,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

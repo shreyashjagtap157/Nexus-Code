@@ -69,7 +69,7 @@ class AgentLoop(
     private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val systemPrompt = """
-        You are Anvil Code, an expert agentic coding assistant operating on local project files on Android.
+        You are Nexus Code, an expert agentic coding assistant operating on local project files on Android.
         Workflow:
         1. Plan first: call update_plan with clear concrete steps before making changes.
         2. Inspect before editing: use list_dir, read_file, grep, find_files, or symbol_search.

@@ -106,6 +106,96 @@ object FileTemplates {
             }
         ),
         FileTemplate(
+            id = "html_page",
+            label = "HTML5 Web App",
+            category = "Web",
+            suggestedPath = "index.html",
+            extension = "html",
+            description = "Interactive HTML5 starter page ready for Live Preview",
+            contentBuilder = { name ->
+                """
+                |<!doctype html>
+                |<html lang="en">
+                |<head>
+                |  <meta charset="utf-8" />
+                |  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                |  <title>$name</title>
+                |  <style>
+                |    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #0f172a; color: #f8fafc; }
+                |    .card { max-width: 520px; margin: 0 auto; padding: 20px; border-radius: 14px; background: #1e293b; border: 1px solid #334155; }
+                |    button { margin-top: 12px; padding: 10px 16px; border-radius: 8px; border: 0; background: #38bdf8; color: #082f49; font-weight: 700; cursor: pointer; }
+                |  </style>
+                |</head>
+                |<body>
+                |  <main class="card">
+                |    <h1>$name</h1>
+                |    <p id="status">Tap the button to test interactive JavaScript.</p>
+                |    <button id="ping" type="button">Run Action</button>
+                |  </main>
+                |  <script>
+                |    let count = 0;
+                |    document.getElementById("ping").addEventListener("click", () => {
+                |      count += 1;
+                |      document.getElementById("status").textContent = `Clicked ${'$'}{count} time(s)`;
+                |      console.log("Action count:", count);
+                |    });
+                |  </script>
+                |</body>
+                |</html>
+                |""".trimMargin()
+            }
+        ),
+        FileTemplate(
+            id = "css_stylesheet",
+            label = "CSS Stylesheet",
+            category = "Web",
+            suggestedPath = "styles.css",
+            extension = "css",
+            description = "Responsive modern CSS variables and layout rules",
+            contentBuilder = { name ->
+                """
+                |/* $name stylesheet */
+                |:root {
+                |  --bg: #0f172a;
+                |  --surface: #1e293b;
+                |  --text: #f8fafc;
+                |  --accent: #38bdf8;
+                |}
+                |
+                |body {
+                |  margin: 0;
+                |  background: var(--bg);
+                |  color: var(--text);
+                |  font-family: system-ui, sans-serif;
+                |}
+                |
+                |.card {
+                |  background: var(--surface);
+                |  border-radius: 12px;
+                |  padding: 16px;
+                |}
+                |""".trimMargin()
+            }
+        ),
+        FileTemplate(
+            id = "js_module",
+            label = "JS Script",
+            category = "Web",
+            suggestedPath = "app.js",
+            extension = "js",
+            description = "Browser JavaScript module for DOM & console testing",
+            contentBuilder = { name ->
+                """
+                |// $name
+                |const app = document.getElementById("app");
+                |if (app) {
+                |  app.innerHTML = "<h2>$name loaded</h2><p>Edit app.js to see live changes.</p>";
+                |}
+                |console.log("$name initialized");
+                |""".trimMargin()
+            }
+        ),
+        FileTemplate(
             id = "react_tsx",
             label = "React TSX",
             category = "Web",

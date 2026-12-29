@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_anvil_clean"
+        android:drawable="@drawable/nexus_code_icon_1798521599849"
         android:gravity="center" />
 </layer-list>

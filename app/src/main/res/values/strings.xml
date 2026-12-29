@@ -1,7 +1,9 @@
 <resources>
-    <string name="app_name">Anvil Code</string>
+    <string name="app_name">Nexus Code</string>
     <string name="notification_channel_agent">Agent Tasks</string>
     <string name="notification_channel_agent_desc">Shows progress and a Stop button while a coding task is running.</string>
+    <string name="notification_channel_budget">Budget Alerts</string>
+    <string name="notification_channel_budget_desc">Warns when an agent run is projected to exceed cost, token, or monthly spend thresholds.</string>
     <string name="action_stop">Stop</string>
     <string name="nav_home">Home</string>
     <string name="nav_task">Task</string>

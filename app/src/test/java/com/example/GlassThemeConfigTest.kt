@@ -43,7 +43,9 @@ class GlassThemeConfigTest {
             obsidianTintOpacity = 5,
             hairlineAccentHex = "xyz",
             hairlineOpacity = 150,
-            hairlineWidthDp = 9.0f
+            hairlineWidthDp = 9.0f,
+            ambientGlowIntensity = 180,
+            ambientGlowHex = "not-hex"
         )
         val norm = raw.normalized()
         assertEquals(32, norm.blurIntensityDp)
@@ -52,6 +54,8 @@ class GlassThemeConfigTest {
         assertNull(norm.hairlineAccentHex)
         assertEquals(100, norm.hairlineOpacity)
         assertEquals(2.5f, norm.hairlineWidthDp, 0.001f)
+        assertEquals(100, norm.ambientGlowIntensity)
+        assertNull(norm.ambientGlowHex)
     }
 
     @Test
@@ -62,7 +66,9 @@ class GlassThemeConfigTest {
             obsidianTintOpacity = 120,
             hairlineAccentHex = "a78bfa",
             hairlineOpacity = -5,
-            hairlineWidthDp = 0.0f
+            hairlineWidthDp = 0.0f,
+            ambientGlowIntensity = -25,
+            ambientGlowHex = "#8b5cf6"
         )
         val norm = raw.normalized()
         assertEquals(0, norm.blurIntensityDp)
@@ -71,5 +77,7 @@ class GlassThemeConfigTest {
         assertEquals("#A78BFA", norm.hairlineAccentHex)
         assertEquals(10, norm.hairlineOpacity)
         assertEquals(0.5f, norm.hairlineWidthDp, 0.001f)
+        assertEquals(0, norm.ambientGlowIntensity)
+        assertEquals("#8B5CF6", norm.ambientGlowHex)
     }
 }

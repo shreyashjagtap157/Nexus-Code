@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.0.0
-- Initial complete release of **Anvil Code**.
+- Initial complete release of **Nexus Code**.
 - Multi-provider LLM adapters: OpenAI Chat Completions, OpenAI Responses API, Anthropic Messages API (with extended thinking preservation), Google Gemini API, and OpenAI-compatible gateways/local servers.
 - Local workspace management via SAF (`ACTION_OPEN_DOCUMENT_TREE`), safe ZIP import, starter Kotlin project, restorable trash, encoding detection, CRLF preservation, and binary hex viewer.
 - 30+ agent tools covering file ops, search, heuristic symbol search, analysis, formatting, pure-JVM JGit, sandboxed commands, planning, notes, and opt-in web fetching.

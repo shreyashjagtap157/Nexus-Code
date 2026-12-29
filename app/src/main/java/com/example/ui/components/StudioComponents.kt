@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -71,12 +72,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.core.model.UiStylePreset
 import com.example.core.model.WorkspaceNote
 import com.example.core.provider.ProviderDiagnosticReport
 import com.example.core.storage.WorkspaceTemplate
 import com.example.ui.syntax.SyntaxHighlighter
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
+import com.example.ui.theme.LocalGlassThemeConfig
+import com.example.ui.theme.LocalUiStylePreset
+import com.example.ui.theme.resolveAmbientGlowColor
+import com.example.ui.theme.resolveObsidianTintColor
 
 data class CommandAction(
     val id: String,
@@ -94,13 +100,34 @@ fun CommandPaletteDialog(
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query, actions) {
+    var activeCategory by remember { mutableStateOf("All") }
+
+    val categories = remember(actions) {
+        listOf("All") + actions.map { it.category }.distinct().sorted()
+    }
+
+    val filtered = remember(query, activeCategory, actions) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) actions
-        else actions.filter {
-            it.title.lowercase().contains(q) ||
-                it.category.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q)
+        val byCategory = actions.filter {
+            activeCategory == "All" || it.category.equals(activeCategory, ignoreCase = true)
+        }
+        if (q.isEmpty()) {
+            byCategory
+        } else {
+            byCategory.mapNotNull { act ->
+                val titleL = act.title.lowercase()
+                val subL = act.subtitle.lowercase()
+                val catL = act.category.lowercase()
+                val score = when {
+                    titleL == q -> 100
+                    titleL.startsWith(q) -> 80
+                    titleL.contains(q) -> 60
+                    subL.contains(q) -> 40
+                    catL.contains(q) -> 20
+                    else -> return@mapNotNull null
+                }
+                act to score
+            }.sortedByDescending { it.second }.map { it.first }
         }
     }
 
@@ -114,11 +141,14 @@ fun CommandPaletteDialog(
             tonalElevation = 8.dp,
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 560.dp)
+                .heightIn(max = 600.dp)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
                 .testTag("command_palette_dialog")
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Outlined.Search,
@@ -138,7 +168,7 @@ fun CommandPaletteDialog(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            "Ctrl+K",
+                            "Ctrl+Shift+P",
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -152,14 +182,27 @@ fun CommandPaletteDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Jump to screen, file, workspace, Git, or provider action…") },
+                    placeholder = { Text("Type a command or search actions (editor, git, AI)…") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("command_palette_input")
                 )
-                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = activeCategory == cat,
+                            onClick = { activeCategory = cat },
+                            label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f, fill = false)
@@ -208,6 +251,7 @@ fun CommandPaletteDialog(
                                 }
                             }
                             if (action.shortcut.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                     shape = RoundedCornerShape(6.dp)
@@ -226,7 +270,7 @@ fun CommandPaletteDialog(
                     if (filtered.isEmpty()) {
                         item {
                             Text(
-                                "No commands match \"$query\".",
+                                "No commands matching \"$query\" in $activeCategory.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp)
@@ -252,14 +296,37 @@ fun StudioStatusBar(
     onGitClick: () -> Unit,
     onProviderClick: () -> Unit,
     onReviewClick: () -> Unit,
+    onBranchClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
+    val glass = LocalGlassThemeConfig.current
+    val preset = LocalUiStylePreset.current
+    val tintBase = glass.resolveObsidianTintColor(MaterialTheme.colorScheme.surfaceContainerLowest)
+    val glowColor = glass.resolveAmbientGlowColor(MaterialTheme.colorScheme.primary)
+    val glowFactor = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+    val bgColor = if (preset == UiStylePreset.SWISS_MONO) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else if (ext.isDark) {
+        tintBase.copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.62f, 0.92f))
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.88f)
+    }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        color = bgColor,
         modifier = modifier
             .fillMaxWidth()
-            .border(width = 1.dp, color = ext.borderSubtle.copy(alpha = 0.6f))
+            .border(
+                width = 0.8.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        ext.borderSubtle.copy(alpha = 0.45f),
+                        glowColor.copy(alpha = (0.28f + 0.35f * glowFactor).coerceIn(0.2f, 0.65f)),
+                        ext.borderSubtle.copy(alpha = 0.45f)
+                    )
+                ),
+                shape = androidx.compose.ui.graphics.RectangleShape
+            )
             .testTag("studio_status_bar")
     ) {
         Row(
@@ -281,7 +348,7 @@ fun StudioStatusBar(
                     icon = Icons.Rounded.AccountTree,
                     label = if (isGitDirty) "$branchName*" else branchName,
                     tint = if (isGitDirty) ext.warning else ext.success,
-                    onClick = onGitClick
+                    onClick = onBranchClick ?: onGitClick
                 )
             }
             StatusChip(

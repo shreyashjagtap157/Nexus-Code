@@ -43,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,8 +74,9 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Interactive Spatial Glassmorphic Theme Studio dialog with live layered blur preview,
- * obsidian tint controls, custom hairline accent pickers, and HSV hue slider.
+ * Interactive Nexus Code Theme Studio dialog with live glassmorphic + ambient glow preview,
+ * glassmorphism intensity controls, ambient glow accent customizer, hairline border picker,
+ * and editor & UI custom font scaling.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,7 +84,9 @@ fun GlassThemeDialog(
     initialThemeMode: ThemeMode,
     initialStylePreset: UiStylePreset,
     initialConfig: GlassThemeConfig,
-    onApply: (ThemeMode, UiStylePreset, GlassThemeConfig) -> Unit,
+    initialEditorFontSizeSp: Int = 13,
+    initialFontScalePercent: Int = 100,
+    onApply: (ThemeMode, UiStylePreset, GlassThemeConfig, Int, Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var draftMode by remember { mutableStateOf(initialThemeMode) }
@@ -90,12 +94,18 @@ fun GlassThemeDialog(
     var draft by remember { mutableStateOf(initialConfig.normalized()) }
     var tintHexInput by remember { mutableStateOf(initialConfig.normalized().obsidianTintHex) }
     var hairlineHexInput by remember { mutableStateOf(initialConfig.normalized().hairlineAccentHex.orEmpty()) }
+    var glowHexInput by remember { mutableStateOf(initialConfig.normalized().ambientGlowHex.orEmpty()) }
     var hueValue by remember { mutableFloatStateOf(extractHue(initialConfig.hairlineAccentHex) ?: 199f) }
+    var glowHueValue by remember { mutableFloatStateOf(extractHue(initialConfig.ambientGlowHex) ?: 199f) }
+    var draftEditorFontSp by remember { mutableIntStateOf(initialEditorFontSizeSp.coerceIn(10, 24)) }
+    var draftUiScalePercent by remember { mutableIntStateOf(initialFontScalePercent.coerceIn(85, 130)) }
 
     val tintColor = parseHexColorOrNull(draft.obsidianTintHex) ?: Color(0xFF0B1224)
     val hairlineColor = parseHexColorOrNull(draft.hairlineAccentHex) ?: MaterialTheme.colorScheme.primary
+    val glowColor = parseHexColorOrNull(draft.ambientGlowHex) ?: hairlineColor
     val tintHexInvalid = tintHexInput.isNotBlank() && GlassThemeConfig.normalizeHexColor(tintHexInput) == null
     val hairlineHexInvalid = hairlineHexInput.isNotBlank() && GlassThemeConfig.normalizeHexColor(hairlineHexInput) == null
+    val glowHexInvalid = glowHexInput.isNotBlank() && GlassThemeConfig.normalizeHexColor(glowHexInput) == null
     val supportsNativeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
     val previewCorner = when (draftPreset) {
@@ -112,7 +122,7 @@ fun GlassThemeDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 760.dp)
+                .heightIn(max = 780.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .border(
                     width = draft.hairlineWidthDp.dp,
@@ -134,20 +144,20 @@ fun GlassThemeDialog(
                     Icon(
                         imageVector = Icons.Rounded.AutoAwesome,
                         contentDescription = null,
-                        tint = hairlineColor,
+                        tint = glowColor,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Spatial Glass Studio",
+                            text = "Nexus Code Theme Studio",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Tune frosted blur, obsidian tint & hairlines",
+                            text = "Glassmorphism, ambient glow & editor font scaling",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -172,13 +182,15 @@ fun GlassThemeDialog(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Live layered spatial preview
+                    // Live layered spatial + editor font preview
                     SpatialGlassLivePreview(
                         draftMode = draftMode,
                         draftPreset = draftPreset,
                         config = draft,
                         tintColor = tintColor,
                         hairlineColor = hairlineColor,
+                        glowColor = glowColor,
+                        editorFontSp = draftEditorFontSp,
                         cornerDp = previewCorner.value,
                         supportsNativeBlur = supportsNativeBlur
                     )
@@ -216,10 +228,11 @@ fun GlassThemeDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-                    // Blur Intensity
+                    // Glassmorphism Intensity (Blur + Surface Tint Opacity)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SectionLabel("Glassmorphism Intensity")
                         LabeledSliderHeader(
-                            title = "Blur Intensity",
+                            title = "Backdrop Blur",
                             valueText = if (draft.blurIntensityDp == 0) "Off" else "${draft.blurIntensityDp} dp"
                         )
                         Slider(
@@ -230,9 +243,21 @@ fun GlassThemeDialog(
                                 .fillMaxWidth()
                                 .testTag("glass_blur_slider")
                         )
+                        LabeledSliderHeader(
+                            title = "Glass Tint Opacity",
+                            valueText = "${draft.obsidianTintOpacity}%"
+                        )
+                        Slider(
+                            value = draft.obsidianTintOpacity.toFloat(),
+                            onValueChange = { draft = draft.copy(obsidianTintOpacity = it.roundToInt().coerceIn(35, 98)) },
+                            valueRange = 35f..98f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_tint_opacity_slider")
+                        )
                         Text(
                             text = if (supportsNativeBlur) {
-                                "Real-time GPU Gaussian blur applied to backdrop layers only; code text stays razor sharp."
+                                "GPU Gaussian blur and frosted surface opacity apply to backdrops while keeping code crisp."
                             } else {
                                 "Android 11 and below: blur uses translucent alpha layering fallback."
                             },
@@ -243,9 +268,159 @@ fun GlassThemeDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
+                    // Ambient Glow Accents
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionLabel("Ambient Glow Accents")
+                        LabeledSliderHeader(
+                            title = "Glow Intensity",
+                            valueText = if (draft.ambientGlowIntensity == 0) "Off" else "${draft.ambientGlowIntensity}%"
+                        )
+                        Slider(
+                            value = draft.ambientGlowIntensity.toFloat(),
+                            onValueChange = {
+                                draft = draft.copy(ambientGlowIntensity = it.roundToInt().coerceIn(0, 100))
+                            },
+                            valueRange = 0f..100f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_ambient_glow_slider")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = draft.ambientGlowHex == null,
+                                onClick = {
+                                    draft = draft.copy(ambientGlowHex = null)
+                                    glowHexInput = ""
+                                },
+                                label = { Text("Auto") },
+                                modifier = Modifier.testTag("glass_glow_auto")
+                            )
+                            GlassThemeConfig.ambientGlowPresets.forEach { (label, hex) ->
+                                val swatchColor = parseHexColorOrNull(hex) ?: MaterialTheme.colorScheme.primary
+                                val selected = draft.ambientGlowHex.equals(hex, ignoreCase = true)
+                                val darkCheck = label == "Solar"
+                                ColorSwatchButton(
+                                    color = swatchColor,
+                                    label = "$label ambient glow ($hex)",
+                                    selected = selected,
+                                    checkTint = if (darkCheck) Color(0xFF0F172A) else Color.White,
+                                    onClick = {
+                                        draft = draft.copy(ambientGlowHex = hex)
+                                        glowHexInput = hex
+                                        extractHue(hex)?.let { glowHueValue = it }
+                                    },
+                                    testTag = "glass_glow_swatch_${label.lowercase(Locale.ROOT).replace(" ", "_")}"
+                                )
+                            }
+                        }
+
+                        HueSpectrumBar()
+                        Slider(
+                            value = glowHueValue,
+                            onValueChange = { newHue ->
+                                glowHueValue = newHue
+                                val hex = colorToHex(Color.hsv(newHue, 0.80f, 0.98f))
+                                draft = draft.copy(ambientGlowHex = hex)
+                                glowHexInput = hex
+                            },
+                            valueRange = 0f..360f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_glow_hue_slider")
+                        )
+                        OutlinedTextField(
+                            value = glowHexInput,
+                            onValueChange = { raw ->
+                                glowHexInput = raw.take(9)
+                                if (raw.isBlank()) {
+                                    draft = draft.copy(ambientGlowHex = null)
+                                } else {
+                                    GlassThemeConfig.normalizeHexColor(raw)?.let { normalized ->
+                                        draft = draft.copy(ambientGlowHex = normalized)
+                                        extractHue(normalized)?.let { glowHueValue = it }
+                                    }
+                                }
+                            },
+                            label = { Text("Custom Ambient Glow Hex (blank = Auto)") },
+                            placeholder = { Text("#38BDF8") },
+                            isError = glowHexInvalid,
+                            supportingText = if (glowHexInvalid) {
+                                { Text("Enter #RGB, #RRGGBB, or leave blank for Auto") }
+                            } else null,
+                            singleLine = true,
+                            leadingIcon = {
+                                Box(
+                                    Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(glowColor)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                )
+                            },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_glow_hex_input")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // Nexus Code Editor & UI Custom Font Scaling
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionLabel("Nexus Code Editor Font Scaling")
+                        val editorScalePct = ((draftEditorFontSp / 13f) * 100f).roundToInt()
+                        LabeledSliderHeader(
+                            title = "Editor Code Size",
+                            valueText = "${draftEditorFontSp} sp ($editorScalePct%)"
+                        )
+                        Slider(
+                            value = draftEditorFontSp.toFloat(),
+                            onValueChange = { draftEditorFontSp = it.roundToInt().coerceIn(10, 24) },
+                            valueRange = 10f..24f,
+                            steps = 13,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_editor_font_slider")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(11 to "Compact", 13 to "Default", 15 to "Comfort", 18 to "Large", 21 to "XL")
+                                .forEach { (spVal, label) ->
+                                    FilterChip(
+                                        selected = draftEditorFontSp == spVal,
+                                        onClick = { draftEditorFontSp = spVal },
+                                        label = { Text("$label (${spVal}sp)") },
+                                        modifier = Modifier.testTag("glass_editor_font_preset_$spVal")
+                                    )
+                                }
+                        }
+
+                        LabeledSliderHeader(
+                            title = "Workspace UI Scale",
+                            valueText = "$draftUiScalePercent%"
+                        )
+                        Slider(
+                            value = draftUiScalePercent.toFloat(),
+                            onValueChange = { draftUiScalePercent = it.roundToInt().coerceIn(85, 130) },
+                            valueRange = 85f..130f,
+                            steps = 8,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("glass_ui_font_scale_slider")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
                     // Obsidian Tint Controls
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionLabel("Obsidian Tint")
+                        SectionLabel("Obsidian Surface Tint")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -295,18 +470,6 @@ fun GlassThemeDialog(
                                 .fillMaxWidth()
                                 .testTag("glass_tint_hex_input")
                         )
-                        LabeledSliderHeader(
-                            title = "Tint Opacity",
-                            valueText = "${draft.obsidianTintOpacity}%"
-                        )
-                        Slider(
-                            value = draft.obsidianTintOpacity.toFloat(),
-                            onValueChange = { draft = draft.copy(obsidianTintOpacity = it.roundToInt().coerceIn(35, 98)) },
-                            valueRange = 35f..98f,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("glass_tint_opacity_slider")
-                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -346,31 +509,12 @@ fun GlassThemeDialog(
                             }
                         }
 
-                        // Continuous HSV hue spectrum bar + slider
                         Text(
                             text = "Fine-Tune Accent Hue",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        colors = listOf(
-                                            Color.hsv(0f, 0.78f, 0.96f),
-                                            Color.hsv(60f, 0.78f, 0.96f),
-                                            Color.hsv(120f, 0.78f, 0.96f),
-                                            Color.hsv(180f, 0.78f, 0.96f),
-                                            Color.hsv(240f, 0.78f, 0.96f),
-                                            Color.hsv(300f, 0.78f, 0.96f),
-                                            Color.hsv(360f, 0.78f, 0.96f)
-                                        )
-                                    )
-                                )
-                        )
+                        HueSpectrumBar()
                         Slider(
                             value = hueValue,
                             onValueChange = { newHue ->
@@ -470,7 +614,11 @@ fun GlassThemeDialog(
                             draftMode = ThemeMode.DARK
                             tintHexInput = defaults.obsidianTintHex
                             hairlineHexInput = ""
+                            glowHexInput = ""
                             hueValue = 199f
+                            glowHueValue = 199f
+                            draftEditorFontSp = 13
+                            draftUiScalePercent = 100
                         },
                         modifier = Modifier.testTag("glass_dialog_reset")
                     ) {
@@ -487,10 +635,16 @@ fun GlassThemeDialog(
                     }
                     Button(
                         onClick = {
-                            onApply(draftMode, draftPreset, draft.normalized())
+                            onApply(
+                                draftMode,
+                                draftPreset,
+                                draft.normalized(),
+                                draftEditorFontSp.coerceIn(10, 24),
+                                draftUiScalePercent.coerceIn(85, 130)
+                            )
                             onDismiss()
                         },
-                        enabled = !tintHexInvalid && !hairlineHexInvalid,
+                        enabled = !tintHexInvalid && !hairlineHexInvalid && !glowHexInvalid,
                         modifier = Modifier.testTag("glass_dialog_apply")
                     ) {
                         Text("Apply")
@@ -502,12 +656,37 @@ fun GlassThemeDialog(
 }
 
 @Composable
+private fun HueSpectrumBar() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(10.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.hsv(0f, 0.78f, 0.96f),
+                        Color.hsv(60f, 0.78f, 0.96f),
+                        Color.hsv(120f, 0.78f, 0.96f),
+                        Color.hsv(180f, 0.78f, 0.96f),
+                        Color.hsv(240f, 0.78f, 0.96f),
+                        Color.hsv(300f, 0.78f, 0.96f),
+                        Color.hsv(360f, 0.78f, 0.96f)
+                    )
+                )
+            )
+    )
+}
+
+@Composable
 private fun SpatialGlassLivePreview(
     draftMode: ThemeMode,
     draftPreset: UiStylePreset,
     config: GlassThemeConfig,
     tintColor: Color,
     hairlineColor: Color,
+    glowColor: Color,
+    editorFontSp: Int,
     cornerDp: Float,
     supportsNativeBlur: Boolean
 ) {
@@ -521,15 +700,16 @@ private fun SpatialGlassLivePreview(
     } else {
         Color.White.copy(alpha = (config.obsidianTintOpacity / 100f).coerceIn(0.68f, 0.96f))
     }
+    val glowFactor = (config.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(148.dp)
+            .height(164.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(backdropColor)
     ) {
-        // Vivid spatial orbs behind the frosted surface so blur changes are immediately visible
+        // Vivid spatial orbs + ambient glow behind the frosted surface
         val orbModifier = if (supportsNativeBlur && config.blurIntensityDp > 0) {
             Modifier.blur(config.blurIntensityDp.dp)
         } else {
@@ -540,30 +720,44 @@ private fun SpatialGlassLivePreview(
                 .fillMaxSize()
                 .then(orbModifier)
         ) {
+            val topOrbAlpha = ((if (isDarkPreview) 0.85f else 0.50f) * (0.25f + 0.75f * glowFactor)).coerceIn(0.05f, 0.92f)
             drawCircle(
-                color = hairlineColor.copy(alpha = if (isDarkPreview) 0.72f else 0.45f),
-                radius = size.minDimension * 0.62f,
-                center = Offset(size.width * 0.2f, size.height * 0.25f)
+                brush = Brush.radialGradient(
+                    colors = listOf(glowColor.copy(alpha = topOrbAlpha), Color.Transparent),
+                    center = Offset(size.width * 0.22f, size.height * 0.25f),
+                    radius = size.minDimension * (0.52f + 0.35f * glowFactor)
+                ),
+                radius = size.minDimension * (0.52f + 0.35f * glowFactor),
+                center = Offset(size.width * 0.22f, size.height * 0.25f)
             )
             drawCircle(
-                color = Color(0xFF7C3AED).copy(alpha = if (isDarkPreview) 0.62f else 0.35f),
-                radius = size.minDimension * 0.56f,
-                center = Offset(size.width * 0.85f, size.height * 0.78f)
+                color = hairlineColor.copy(alpha = if (isDarkPreview) 0.52f else 0.32f),
+                radius = size.minDimension * 0.46f,
+                center = Offset(size.width * 0.86f, size.height * 0.78f)
             )
             drawCircle(
-                color = Color(0xFF10B981).copy(alpha = if (isDarkPreview) 0.48f else 0.28f),
-                radius = size.minDimension * 0.40f,
-                center = Offset(size.width * 0.62f, size.height * 0.16f)
+                color = glowColor.copy(alpha = ((if (isDarkPreview) 0.62f else 0.34f) * glowFactor).coerceIn(0f, 0.72f)),
+                radius = size.minDimension * 0.44f,
+                center = Offset(size.width * 0.68f, size.height * 0.16f)
             )
         }
 
-        // Foreground frosted mini-IDE panel
+        // Foreground frosted mini Nexus Code editor panel
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp)
+                .padding(12.dp)
                 .clip(cardShape)
                 .background(glassFill)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            glowColor.copy(alpha = (0.16f * glowFactor).coerceIn(0f, 0.20f)),
+                            Color.Transparent,
+                            Color.Transparent
+                        )
+                    )
+                )
                 .border(
                     width = config.hairlineWidthDp.dp,
                     color = hairlineColor.copy(alpha = (config.hairlineOpacity / 100f).coerceIn(0.10f, 1f)),
@@ -573,7 +767,7 @@ private fun SpatialGlassLivePreview(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(14.dp),
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
@@ -582,7 +776,7 @@ private fun SpatialGlassLivePreview(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${draftPreset.displayName} • Live",
+                        text = "${draftPreset.displayName} • Nexus Editor",
                         style = MaterialTheme.typography.labelLarge,
                         color = hairlineColor,
                         fontWeight = FontWeight.SemiBold,
@@ -590,34 +784,40 @@ private fun SpatialGlassLivePreview(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${config.blurIntensityDp}dp • ${config.obsidianTintOpacity}%",
+                        text = "${config.blurIntensityDp}dp • Glow ${config.ambientGlowIntensity}% • ${editorFontSp}sp",
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = textMuted
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val previewCodeSize = editorFontSp.coerceIn(10, 22).sp
+                val previewLineHeight = (editorFontSp.coerceIn(10, 22) * 1.32f).sp
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        text = "fun spatialCard(tint = \"${config.obsidianTintHex}\") {",
+                        text = "fun nexusStudio(glow = ${config.ambientGlowIntensity}%) {",
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = previewCodeSize,
+                        lineHeight = previewLineHeight,
                         color = textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "    hairline(${String.format(Locale.US, "%.1f", config.hairlineWidthDp)}dp, alpha = ${config.hairlineOpacity}%)",
+                        text = "    editorFont = ${editorFontSp}.sp",
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
-                        color = hairlineColor,
+                        fontSize = previewCodeSize,
+                        lineHeight = previewLineHeight,
+                        color = glowColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "}",
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.sp,
-                        color = textPrimary
+                        fontSize = previewCodeSize,
+                        lineHeight = previewLineHeight,
+                        color = textPrimary,
+                        maxLines = 1
                     )
                 }
             }
@@ -665,7 +865,7 @@ private fun ColorSwatchButton(
     onClick: () -> Unit,
     testTag: String
 ) {
-    // 48.dp outer touch target wrapping crisp 32.dp circular swatch
+    // 48.dp outer touch target wrapping crisp 34.dp circular swatch
     Box(
         modifier = Modifier
             .size(48.dp)

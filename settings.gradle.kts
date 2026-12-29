@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Anvil Code"
+rootProject.name = "Nexus Code"
 
 include(":app")

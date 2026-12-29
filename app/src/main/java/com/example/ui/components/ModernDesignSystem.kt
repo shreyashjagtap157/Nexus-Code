@@ -46,12 +46,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -59,14 +63,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
 import com.example.core.model.UiStylePreset
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import com.example.ui.theme.LocalGlassThemeConfig
 import com.example.ui.theme.LocalUiStylePreset
 import com.example.ui.theme.parseHexColorOrNull
+import com.example.ui.theme.resolveAmbientGlowColor
 import com.example.ui.theme.resolveObsidianTintColor
 import kotlinx.coroutines.launch
 
@@ -85,7 +92,129 @@ fun rememberCopyToClipboard(): (String, String) -> Unit {
 }
 
 /**
- * Unified Style-Preset-aware Card surface (Obsidian Glass / Swiss Mono / Expressive Fluid / Tactical HUD).
+ * Full-viewport Spatial Obsidian backdrop with deep translucent tonal void and gentle
+ * breathing ambient glow orbs so frosted glass panels visibly refract depth behind them.
+ */
+@Composable
+fun ObsidianSpatialBackdrop(
+    highContrast: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    val preset = LocalUiStylePreset.current
+    val glass = LocalGlassThemeConfig.current
+
+    if (highContrast || preset == UiStylePreset.SWISS_MONO) {
+        Box(modifier = modifier.background(MaterialTheme.colorScheme.background)) {
+            content()
+        }
+        return
+    }
+
+    val tintBase = glass.resolveObsidianTintColor(Color(0xFF070C18))
+    val primaryGlow = glass.resolveAmbientGlowColor(
+        parseHexColorOrNull(glass.hairlineAccentHex) ?: MaterialTheme.colorScheme.primary
+    )
+    val secondaryGlow = MaterialTheme.colorScheme.tertiary
+    val glowFactor = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+    val transition = rememberInfiniteTransition(label = "obsidian_ambient_drift")
+    val drift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 9000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ambient_orb_drift"
+    )
+
+    Box(modifier = modifier) {
+        val baseBrush = if (ext.isDark) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(tintBase, Color.Black, 0.42f),
+                    lerp(tintBase, MaterialTheme.colorScheme.background, 0.55f),
+                    lerp(tintBase, Color.Black, 0.52f)
+                )
+            )
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(MaterialTheme.colorScheme.background, primaryGlow, 0.05f),
+                    MaterialTheme.colorScheme.background,
+                    lerp(MaterialTheme.colorScheme.background, secondaryGlow, 0.04f)
+                )
+            )
+        }
+
+        val orbBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && glass.blurIntensityDp > 0) {
+            Modifier.blur((glass.blurIntensityDp * 1.15f).coerceAtLeast(8f).dp)
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(baseBrush)
+        )
+
+        if (glowFactor > 0.01f) {
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .then(orbBlurMod)
+            ) {
+                val topAlpha = ((if (ext.isDark) 0.24f else 0.14f) * glowFactor).coerceIn(0f, 0.30f)
+                val bottomAlpha = ((if (ext.isDark) 0.16f else 0.10f) * glowFactor).coerceIn(0f, 0.22f)
+                val topCenter = Offset(
+                    x = size.width * (0.78f + 0.08f * drift),
+                    y = size.height * (0.12f + 0.05f * drift)
+                )
+                val topRadius = size.maxDimension * (0.48f + 0.12f * glowFactor)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            primaryGlow.copy(alpha = topAlpha),
+                            primaryGlow.copy(alpha = topAlpha * 0.38f),
+                            Color.Transparent
+                        ),
+                        center = topCenter,
+                        radius = topRadius
+                    ),
+                    center = topCenter,
+                    radius = topRadius
+                )
+
+                val bottomCenter = Offset(
+                    x = size.width * (0.18f - 0.06f * drift),
+                    y = size.height * (0.82f - 0.06f * drift)
+                )
+                val bottomRadius = size.maxDimension * (0.44f + 0.10f * glowFactor)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            secondaryGlow.copy(alpha = bottomAlpha),
+                            secondaryGlow.copy(alpha = bottomAlpha * 0.32f),
+                            Color.Transparent
+                        ),
+                        center = bottomCenter,
+                        radius = bottomRadius
+                    ),
+                    center = bottomCenter,
+                    radius = bottomRadius
+                )
+            }
+        }
+
+        content()
+    }
+}
+
+/**
+ * Unified Style-Preset-aware Card surface (Obsidian Glass / Swiss Mono / Expressive Fluid / Tactical HUD)
+ * with multi-layer translucent frost, directional specular rim, and subtle ambient edge glow.
  */
 @Composable
 fun GlassSurfaceCard(
@@ -120,21 +249,67 @@ fun GlassSurfaceCard(
     }
     val containerColor = if (ext.isDark) {
         when (preset) {
-            UiStylePreset.OBSIDIAN_GLASS -> tintBase.copy(alpha = tintAlpha)
+            UiStylePreset.OBSIDIAN_GLASS -> tintBase.copy(alpha = (tintAlpha * 0.86f).coerceIn(0.34f, 0.92f))
             UiStylePreset.SWISS_MONO -> lerp(MaterialTheme.colorScheme.surface, tintBase, 0.25f)
-            UiStylePreset.EXPRESSIVE_FLUID -> lerp(MaterialTheme.colorScheme.surfaceContainerHigh, tintBase, 0.48f).copy(alpha = tintAlpha)
-            UiStylePreset.TACTICAL_HUD -> tintBase.copy(alpha = (tintAlpha + 0.06f).coerceAtMost(0.98f))
+            UiStylePreset.EXPRESSIVE_FLUID -> lerp(MaterialTheme.colorScheme.surfaceContainerHigh, tintBase, 0.48f).copy(alpha = (tintAlpha * 0.88f).coerceIn(0.38f, 0.94f))
+            UiStylePreset.TACTICAL_HUD -> tintBase.copy(alpha = (tintAlpha + 0.04f).coerceAtMost(0.96f))
         }
     } else {
         when (preset) {
             UiStylePreset.SWISS_MONO -> MaterialTheme.colorScheme.surface
-            else -> lerp(Color.White, tintBase, 0.05f).copy(alpha = (tintAlpha + 0.08f).coerceIn(0.75f, 0.99f))
+            else -> lerp(Color.White, tintBase, 0.04f).copy(alpha = (tintAlpha + 0.04f).coerceIn(0.70f, 0.96f))
         }
     }
     val shape = RoundedCornerShape(corner)
+    val glowBase = glass.resolveAmbientGlowColor(accentBorder ?: customHairline ?: MaterialTheme.colorScheme.primary)
+    val glowStrength = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+
+    val outerGlowMod = if (preset != UiStylePreset.SWISS_MONO && glowStrength > 0.02f) {
+        Modifier.drawBehind {
+            val haloAlpha = ((if (ext.isDark) 0.14f else 0.09f) * glowStrength).coerceIn(0f, 0.18f)
+            val cornerPx = corner.toPx()
+            drawIntoCanvas { canvas ->
+                val paint = Paint().apply {
+                    asFrameworkPaint().apply {
+                        isAntiAlias = true
+                        color = android.graphics.Color.TRANSPARENT
+                        setShadowLayer(
+                            (14.dp.toPx() * (0.4f + 0.6f * glowStrength)),
+                            0f,
+                            2.dp.toPx(),
+                            glowBase.copy(alpha = haloAlpha).toArgb()
+                        )
+                    }
+                }
+                canvas.drawRoundRect(
+                    left = 0f,
+                    top = 0f,
+                    right = size.width,
+                    bottom = size.height,
+                    radiusX = cornerPx,
+                    radiusY = cornerPx,
+                    paint = paint
+                )
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    val specularBrush = if (preset != UiStylePreset.SWISS_MONO) {
+        val rimHighlight = lerp(strokeColor, Color.White, if (ext.isDark) 0.28f else 0.55f)
+            .copy(alpha = (hairlineAlpha * (0.75f + 0.25f * glowStrength)).coerceIn(0.18f, 0.95f))
+        val rimGlowTail = lerp(strokeColor, glowBase, 0.42f)
+            .copy(alpha = (hairlineAlpha * 0.52f).coerceIn(0.10f, 0.72f))
+        Brush.linearGradient(colors = listOf(rimHighlight, strokeColor, rimGlowTail))
+    } else {
+        Brush.linearGradient(colors = listOf(strokeColor, strokeColor))
+    }
+
     val baseMod = modifier
+        .then(outerGlowMod)
         .clip(shape)
-        .border(borderWidth, strokeColor, shape)
+        .border(borderWidth, specularBrush, shape)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 
     Surface(color = Color.Transparent, shape = shape, modifier = baseMod) {
@@ -144,7 +319,7 @@ fun GlassSurfaceCard(
                 glass.blurIntensityDp > 0 &&
                 preset != UiStylePreset.SWISS_MONO
             ) {
-                Modifier.blur((glass.blurIntensityDp * 0.6f).dp)
+                Modifier.blur((glass.blurIntensityDp * 0.65f).dp)
             } else {
                 Modifier
             }
@@ -154,21 +329,134 @@ fun GlassSurfaceCard(
                     .then(blurModifier)
                     .background(containerColor)
             ) {
-                if (preset != UiStylePreset.SWISS_MONO && glass.blurIntensityDp > 0) {
-                    val sheen = (customHairline ?: MaterialTheme.colorScheme.primary)
-                        .copy(alpha = if (ext.isDark) 0.07f else 0.05f)
+                if (preset != UiStylePreset.SWISS_MONO) {
+                    val topSpecularAlpha = if (ext.isDark) 0.07f else 0.36f
+                    val sheenAlpha = ((if (ext.isDark) 0.14f else 0.09f) * glowStrength).coerceIn(0f, 0.22f)
                     Box(
                         modifier = Modifier
                             .matchParentSize()
                             .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = topSpecularAlpha),
+                                        Color.Transparent,
+                                        tintBase.copy(alpha = if (ext.isDark) 0.12f else 0.03f)
+                                    )
+                                )
+                            )
+                            .background(
                                 Brush.linearGradient(
-                                    colors = listOf(sheen, Color.Transparent, tintBase.copy(alpha = 0.06f))
+                                    colors = listOf(
+                                        glowBase.copy(alpha = sheenAlpha),
+                                        Color.Transparent,
+                                        Color.Transparent
+                                    )
                                 )
                             )
                     )
                 }
             }
             Column(modifier = Modifier.padding(14.dp), content = content)
+        }
+    }
+}
+
+/**
+ * Spatial Obsidian frosted glass surface for modal dialogs and floating overlays.
+ */
+@Composable
+fun ObsidianGlassDialogSurface(
+    modifier: Modifier = Modifier,
+    maxHeight: Dp = 740.dp,
+    cornerRadius: Dp = 22.dp,
+    content: @Composable () -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    val preset = LocalUiStylePreset.current
+    val glass = LocalGlassThemeConfig.current
+    val tintBase = glass.resolveObsidianTintColor(MaterialTheme.colorScheme.surfaceContainerHigh)
+    val customHairline = parseHexColorOrNull(glass.hairlineAccentHex)
+    val glowColor = glass.resolveAmbientGlowColor(customHairline ?: MaterialTheme.colorScheme.primary)
+    val glowStrength = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+    val hairlineAlpha = (glass.hairlineOpacity / 100f).coerceIn(0.15f, 1.0f)
+    val shape = RoundedCornerShape(cornerRadius)
+
+    val stroke = customHairline?.copy(alpha = hairlineAlpha) ?: ext.borderSubtle.copy(alpha = hairlineAlpha)
+    val rimBrush = if (preset != UiStylePreset.SWISS_MONO) {
+        Brush.linearGradient(
+            colors = listOf(
+                lerp(stroke, Color.White, if (ext.isDark) 0.30f else 0.50f),
+                lerp(stroke, glowColor, 0.35f),
+                stroke.copy(alpha = 0.45f)
+            )
+        )
+    } else {
+        Brush.linearGradient(listOf(stroke, stroke))
+    }
+
+    val fillColor = if (ext.isDark) {
+        lerp(tintBase, MaterialTheme.colorScheme.surfaceContainerHigh, 0.32f)
+            .copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.76f, 0.96f))
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    }
+
+    Surface(
+        color = Color.Transparent,
+        shape = shape,
+        tonalElevation = 8.dp,
+        modifier = modifier
+            .fillMaxWidth(0.94f)
+            .heightIn(max = maxHeight)
+            .then(
+                if (preset != UiStylePreset.SWISS_MONO && glowStrength > 0.02f) {
+                    Modifier.drawBehind {
+                        val haloAlpha = ((if (ext.isDark) 0.22f else 0.12f) * glowStrength).coerceIn(0f, 0.28f)
+                        val rPx = cornerRadius.toPx()
+                        drawIntoCanvas { canvas ->
+                            val paint = Paint().apply {
+                                asFrameworkPaint().apply {
+                                    isAntiAlias = true
+                                    color = android.graphics.Color.TRANSPARENT
+                                    setShadowLayer(
+                                        18.dp.toPx(),
+                                        0f,
+                                        4.dp.toPx(),
+                                        glowColor.copy(alpha = haloAlpha).toArgb()
+                                    )
+                                }
+                            }
+                            canvas.drawRoundRect(0f, 0f, size.width, size.height, rPx, rPx, paint)
+                        }
+                    }
+                } else Modifier
+            )
+            .clip(shape)
+            .border(glass.hairlineWidthDp.dp, rimBrush, shape)
+    ) {
+        Box {
+            val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                glass.blurIntensityDp > 0 &&
+                preset != UiStylePreset.SWISS_MONO
+            ) {
+                Modifier.blur((glass.blurIntensityDp * 0.7f).dp)
+            } else Modifier
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .then(blurMod)
+                    .background(fillColor)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                glowColor.copy(alpha = (0.12f * glowStrength).coerceIn(0f, 0.18f)),
+                                Color.Transparent,
+                                tintBase.copy(alpha = if (ext.isDark) 0.14f else 0.02f)
+                            )
+                        )
+                    )
+            )
+            content()
         }
     }
 }
@@ -229,16 +517,18 @@ fun AmbientHeroBanner(
                     }
                 )
             )
-            if (preset != UiStylePreset.SWISS_MONO) {
-                val glowColor = customHairline ?: primary
+            if (preset != UiStylePreset.SWISS_MONO && glass.ambientGlowIntensity > 0) {
+                val glowColor = glass.resolveAmbientGlowColor(customHairline ?: primary)
+                val glowFactor = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+                val peakAlpha = (if (ext.isDark) 0.48f else 0.28f) * glowFactor
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(glowColor.copy(alpha = if (ext.isDark) 0.30f else 0.18f), Color.Transparent),
+                        colors = listOf(glowColor.copy(alpha = peakAlpha), Color.Transparent),
                         center = Offset(size.width * 0.88f, size.height * 0.18f),
-                        radius = size.width * 0.58f
+                        radius = size.width * (0.42f + 0.26f * glowFactor)
                     ),
                     center = Offset(size.width * 0.88f, size.height * 0.18f),
-                    radius = size.width * 0.58f
+                    radius = size.width * (0.42f + 0.26f * glowFactor)
                 )
             }
         }
@@ -296,14 +586,27 @@ fun FloatingPillNavBar(
     )
     val bgColor = if (ext.isDark) {
         lerp(tintBase, MaterialTheme.colorScheme.surfaceContainerHigh, 0.25f)
-            .copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.72f, 0.98f))
+            .copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.62f, 0.94f))
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f)
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
     }
+    val glowColor = glass.resolveAmbientGlowColor(customHairline ?: MaterialTheme.colorScheme.primary)
+    val glowStrength = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
     val strokeColor = customHairline?.copy(alpha = hairlineAlpha) ?: if (preset == UiStylePreset.TACTICAL_HUD) {
         MaterialTheme.colorScheme.primary.copy(alpha = hairlineAlpha)
     } else {
         ext.borderSubtle.copy(alpha = hairlineAlpha)
+    }
+    val rimBrush = if (preset != UiStylePreset.SWISS_MONO) {
+        Brush.linearGradient(
+            colors = listOf(
+                lerp(strokeColor, Color.White, if (ext.isDark) 0.25f else 0.45f),
+                lerp(strokeColor, glowColor, 0.35f),
+                strokeColor.copy(alpha = 0.45f)
+            )
+        )
+    } else {
+        Brush.linearGradient(listOf(strokeColor, strokeColor))
     }
 
     Box(
@@ -314,40 +617,92 @@ fun FloatingPillNavBar(
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            color = bgColor,
+            color = Color.Transparent,
             shape = outerShape,
-            shadowElevation = if (preset == UiStylePreset.SWISS_MONO) 0.dp else 10.dp,
+            shadowElevation = if (preset == UiStylePreset.SWISS_MONO) 0.dp else 12.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(glass.hairlineWidthDp.dp, strokeColor, outerShape)
+                .then(
+                    if (preset != UiStylePreset.SWISS_MONO && glowStrength > 0.02f) {
+                        Modifier.drawBehind {
+                            val haloAlpha = ((if (ext.isDark) 0.18f else 0.10f) * glowStrength).coerceIn(0f, 0.22f)
+                            val radiusPx = 28.dp.toPx()
+                            drawIntoCanvas { canvas ->
+                                val paint = Paint().apply {
+                                    asFrameworkPaint().apply {
+                                        isAntiAlias = true
+                                        color = android.graphics.Color.TRANSPARENT
+                                        setShadowLayer(16.dp.toPx(), 0f, 3.dp.toPx(), glowColor.copy(alpha = haloAlpha).toArgb())
+                                    }
+                                }
+                                canvas.drawRoundRect(0f, 0f, size.width, size.height, radiusPx, radiusPx, paint)
+                            }
+                        }
+                    } else Modifier
+                )
+                .clip(outerShape)
+                .border(glass.hairlineWidthDp.dp, rimBrush, outerShape)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items.forEach { item ->
-                    val selected = selectedRoute == item.route
-                    val padH by animateDpAsState(
-                        targetValue = if (selected) 14.dp else 8.dp,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "pill_pad"
-                    )
-                    val activeBg = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else Color.Transparent
-                    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Box {
+                val pillBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    glass.blurIntensityDp > 0 &&
+                    preset != UiStylePreset.SWISS_MONO
+                ) {
+                    Modifier.blur((glass.blurIntensityDp * 0.6f).dp)
+                } else Modifier
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .then(pillBlur)
+                        .background(bgColor)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = if (ext.isDark) 0.06f else 0.30f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items.forEach { item ->
+                        val selected = selectedRoute == item.route
+                        val padH by animateDpAsState(
+                            targetValue = if (selected) 14.dp else 8.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "pill_pad"
+                        )
+                        val activeBg = if (selected) {
+                            lerp(MaterialTheme.colorScheme.primaryContainer, glowColor, 0.25f)
+                                .copy(alpha = if (ext.isDark) 0.78f else 0.88f)
+                        } else Color.Transparent
+                        val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(activeBg)
-                            .clickable { onSelect(item) }
-                            .padding(horizontal = padH, vertical = 8.dp)
-                            .testTag(item.testTag),
-                        contentAlignment = Alignment.Center
-                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(activeBg)
+                                .then(
+                                    if (selected && preset != UiStylePreset.SWISS_MONO && glowStrength > 0.02f) {
+                                        Modifier.border(
+                                            width = 0.75.dp,
+                                            color = glowColor.copy(alpha = 0.35f * glowStrength),
+                                            shape = RoundedCornerShape(22.dp)
+                                        )
+                                    } else Modifier
+                                )
+                                .clickable { onSelect(item) }
+                                .padding(horizontal = padH, vertical = 8.dp)
+                                .testTag(item.testTag),
+                            contentAlignment = Alignment.Center
+                        ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -378,6 +733,7 @@ fun FloatingPillNavBar(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            }
                         }
                     }
                 }

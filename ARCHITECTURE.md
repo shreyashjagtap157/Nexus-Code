@@ -1,6 +1,6 @@
 # Architecture
 
-Anvil Code uses clean package-level separation inside a single Gradle `:app` module so the agent loop and core engines run in pure JVM unit tests without Android dependencies:
+Nexus Code uses clean package-level separation inside a single Gradle `:app` module so the agent loop and core engines run in pure JVM unit tests without Android dependencies:
 
 - `com.example.core.model` — immutable domain models (`ProviderProfile`, `TaskSession`, `AgentMessage`, `ToolCallRecord`, `ProposedChange`, `JournalEntry`, `Workspace`, `AppSettings`) and JSON/redaction/sanitization utilities.
 - `com.example.core.storage` — Room database (`AnvilDatabase`), Keystore-backed `SecretVault`, DataStore `AppPreferences`, canonical `PathGuard`, `AtomicFileWriter`, `ChangeJournalService`, `WorkspaceRepository`, and `SessionExporter`.

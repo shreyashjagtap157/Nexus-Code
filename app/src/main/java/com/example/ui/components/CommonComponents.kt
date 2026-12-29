@@ -350,6 +350,7 @@ fun KeyboardShortcutsDialog(onDismiss: () -> Unit) {
                     "Ctrl + 2" to "Open Task timeline",
                     "Ctrl + 3" to "Open Files & Editor",
                     "Ctrl + 4" to "Open Review queue",
+                    "Ctrl + Shift + H" to "Workspace Find & Replace (Diff Preview)",
                     "Ctrl + S" to "Save active file",
                     "Ctrl + Z" to "Undo in editor",
                     "Ctrl + Shift + Z" to "Redo in editor",

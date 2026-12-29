@@ -22,8 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachMoney
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -81,7 +83,9 @@ fun SettingsScreen(
     onExportJson: () -> Unit,
     onDismissExport: () -> Unit,
     onOpenShortcuts: () -> Unit,
-    onOpenGlassThemeDialog: () -> Unit
+    onOpenGlassThemeDialog: () -> Unit,
+    monthToDateSpendUsd: Double = 0.0,
+    onTestBudgetNotification: () -> Unit = {}
 ) {
     val ext = LocalAnvilColors.current
     var protectedDraft by remember(settings.protectedPaths) { mutableStateOf(settings.protectedPaths.joinToString("\n")) }
@@ -150,13 +154,13 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "fun forge() = \"${settings.themeAccent.displayName}\"",
+                        "fun nexus() = \"${settings.themeAccent.displayName}\"",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "Blur ${settings.glassTheme.blurIntensityDp}dp • Tint ${settings.glassTheme.obsidianTintHex} (${settings.glassTheme.obsidianTintOpacity}%) • Hairline ${settings.glassTheme.hairlineAccentHex ?: "Auto"}",
+                        "Blur ${settings.glassTheme.blurIntensityDp}dp • Glow ${settings.glassTheme.ambientGlowIntensity}% • Editor ${settings.editorFontSizeSp}sp • UI ${settings.fontScalePercent}%",
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -170,7 +174,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Outlined.Palette, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Customize Spatial Glass…")
+                    Text("Customize Theme, Glow & Editor Scale…")
                 }
                 Text("Accent Color", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -193,6 +197,20 @@ fun SettingsScreen(
                 }
                 SettingsToggle("Zen Mode (hide top/bottom chrome)", settings.zenMode) { v ->
                     onUpdateSettings { it.copy(zenMode = v) }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_haptic_toggle")
+                ) {
+                    Text(
+                        "Subtle haptic feedback (completions, commits, terminal)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = settings.hapticFeedbackEnabled,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(hapticFeedbackEnabled = v) } }
+                    )
                 }
                 Text("Editor font size: ${settings.editorFontSizeSp} sp", style = MaterialTheme.typography.bodySmall)
                 Slider(
@@ -258,6 +276,101 @@ fun SettingsScreen(
         }
 
         item {
+            val cfg = settings.budgetConfig
+            var taskWarnDraft by remember(cfg.taskWarnCostUsd) { mutableStateOf(cfg.taskWarnCostUsd.toString()) }
+            var monthlyCapDraft by remember(cfg.monthlySpendWarnUsd) { mutableStateOf(cfg.monthlySpendWarnUsd.toString()) }
+            CollapsibleSettingsSection("Budget Threshold Alerts", Icons.Outlined.NotificationsActive, initiallyExpanded = true) {
+                Text(
+                    "Warns before expensive agent runs and fires system notifications when live token or spend limits cross configured thresholds.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SettingsToggle("Enable budget threshold alerts", cfg.enabled) { v ->
+                    onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(enabled = v)) }
+                }
+                SettingsToggle("Warn before expensive task runs", cfg.preRunConfirmEnabled) { v ->
+                    onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(preRunConfirmEnabled = v)) }
+                }
+                SettingsToggle("Post Android system notifications", cfg.systemNotificationsEnabled) { v ->
+                    onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(systemNotificationsEnabled = v)) }
+                }
+                GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Month-to-Date Est. Spend", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "${SessionAnalyticsCalculator.formatUsd(monthToDateSpendUsd)} / ${SessionAnalyticsCalculator.formatUsd(cfg.monthlySpendWarnUsd)}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 12.sp,
+                                color = if (monthToDateSpendUsd >= cfg.monthlySpendWarnUsd) ext.danger else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onTestBudgetNotification,
+                            modifier = Modifier.testTag("budget_test_notification_button")
+                        ) { Text("Test Alert") }
+                    }
+                }
+                Text("Per-Task Warning Threshold (USD)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.10, 0.25, 0.50, 1.00, 2.50).forEach { amt ->
+                        FilterChip(
+                            selected = kotlin.math.abs(cfg.taskWarnCostUsd - amt) < 0.005,
+                            onClick = { onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(taskWarnCostUsd = amt)) } },
+                            label = { Text(SessionAnalyticsCalculator.formatUsd(amt), style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = taskWarnDraft,
+                        onValueChange = { taskWarnDraft = it },
+                        label = { Text("Task Warn USD") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("budget_task_warn_input")
+                    )
+                    Button(onClick = {
+                        val parsed = taskWarnDraft.toDoubleOrNull()?.coerceIn(0.01, 500.0) ?: cfg.taskWarnCostUsd
+                        onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(taskWarnCostUsd = parsed)) }
+                    }) { Text("Save") }
+                }
+                Text("Monthly Spend Alert Limit (USD)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = monthlyCapDraft,
+                        onValueChange = { monthlyCapDraft = it },
+                        label = { Text("Monthly Cap USD") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("budget_monthly_cap_input")
+                    )
+                    Button(onClick = {
+                        val parsed = monthlyCapDraft.toDoubleOrNull()?.coerceIn(0.25, 10_000.0) ?: cfg.monthlySpendWarnUsd
+                        onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(monthlySpendWarnUsd = parsed)) }
+                    }) { Text("Save") }
+                }
+                Text("Mid-run token alert: ${cfg.warnTokenPercent}% of task budget", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = cfg.warnTokenPercent.toFloat(),
+                    onValueChange = { pct -> onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(warnTokenPercent = pct.toInt())) } },
+                    valueRange = 50f..95f,
+                    steps = 8
+                )
+                Text("Pre-run projected token threshold", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(40_000, 80_000, 150_000, 300_000).forEach { tok ->
+                        FilterChip(
+                            selected = cfg.preRunProjectedTokensWarn == tok,
+                            onClick = { onUpdateSettings { it.copy(budgetConfig = it.budgetConfig.copy(preRunProjectedTokensWarn = tok)) } },
+                            label = { Text(SessionAnalyticsCalculator.formatCompactTokens(tok), style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
             CollapsibleSettingsSection("Ignore & Filter Rules", Icons.Outlined.FilterAlt, initiallyExpanded = false) {
                 OutlinedTextField(
                     value = ignoreDraft,
@@ -270,6 +383,42 @@ fun SettingsScreen(
                     val list = ignoreDraft.lines().map { it.trim() }.filter { it.isNotEmpty() }
                     onUpdateSettings { it.copy(ignorePatterns = list) }
                 }) { Text("Save Ignore Rules") }
+            }
+        }
+
+        item {
+            CollapsibleSettingsSection("Autonomous Test Runner", Icons.Outlined.Science, initiallyExpanded = false) {
+                SettingsToggle(
+                    label = "Auto-run tests when files change",
+                    checked = settings.autoTestOnFileChange
+                ) { enabled ->
+                    onUpdateSettings { it.copy(autoTestOnFileChange = enabled) }
+                }
+                SettingsToggle(
+                    label = "Auto-repair failing tests with Agent",
+                    checked = settings.autoRepairFailingTests
+                ) { enabled ->
+                    onUpdateSettings { it.copy(autoRepairFailingTests = enabled) }
+                }
+                Text(
+                    "Max auto-repair attempts per failure cycle: ${settings.maxAutoRepairAttempts}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 3, 5).forEach { count ->
+                        FilterChip(
+                            selected = settings.maxAutoRepairAttempts == count,
+                            onClick = { onUpdateSettings { it.copy(maxAutoRepairAttempts = count) } },
+                            label = { Text("$count×", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("auto_repair_attempts_$count")
+                        )
+                    }
+                }
+                Text(
+                    "Respects your Approval Mode: edits auto-apply and re-verify when auto-approve is active, or stage to Review when Ask Every Time is active.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

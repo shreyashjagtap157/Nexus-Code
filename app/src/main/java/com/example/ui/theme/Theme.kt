@@ -14,9 +14,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.core.model.GlassThemeConfig
 import com.example.core.model.ThemeMode
+
+@Composable
+fun isResolvedDarkTheme(themeMode: ThemeMode): Boolean = when (themeMode) {
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+}
 
 data class AnvilExtendedColors(
     val isDark: Boolean,
@@ -87,6 +96,9 @@ fun GlassThemeConfig.resolveObsidianTintColor(fallback: Color = ObsidianSurface)
 
 fun GlassThemeConfig.resolveHairlineColor(fallback: Color): Color =
     parseHexColorOrNull(hairlineAccentHex) ?: fallback
+
+fun GlassThemeConfig.resolveAmbientGlowColor(fallback: Color): Color =
+    parseHexColorOrNull(ambientGlowHex) ?: fallback
 
 private val DarkColorScheme = darkColorScheme(
     primary = CyanPrimary,
@@ -191,13 +203,10 @@ fun AnvilCodeTheme(
     glassTheme: GlassThemeConfig = GlassThemeConfig.Default,
     dynamicColor: Boolean = false,
     highContrast: Boolean = false,
+    fontScalePercent: Int = 100,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (themeMode) {
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
+    val isDark = isResolvedDarkTheme(themeMode)
 
     val (accentDark, accentContainerDark, accentLight, accentContainerLight) = when (themeAccent) {
         com.example.core.model.ThemeAccent.CYAN -> arrayOf(CyanPrimary, CyanContainerDark, CyanPrimaryDark, CyanContainerLight)
@@ -261,7 +270,14 @@ fun AnvilCodeTheme(
         if (isDark) DarkExtended else LightExtended
     }
 
+    val baseDensity = LocalDensity.current
+    val scaledDensity = Density(
+        density = baseDensity.density,
+        fontScale = baseDensity.fontScale * (fontScalePercent.coerceIn(85, 130) / 100f)
+    )
+
     CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
         LocalAnvilColors provides tintedExtended,
         LocalUiStylePreset provides stylePreset,
         LocalGlassThemeConfig provides normalizedGlass

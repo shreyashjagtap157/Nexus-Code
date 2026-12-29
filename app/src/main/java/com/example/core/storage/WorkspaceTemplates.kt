@@ -24,7 +24,7 @@ object WorkspaceTemplates {
         )
         when (template) {
             WorkspaceTemplate.BLANK -> {
-                File(root, "README.md").writeText("# $projectName\n\nCreated with Anvil Code.\n")
+                File(root, "README.md").writeText("# $projectName\n\nCreated with Nexus Code.\n")
             }
             WorkspaceTemplate.KOTLIN -> {
                 File(root, "src/main/kotlin").mkdirs()
@@ -68,7 +68,7 @@ object WorkspaceTemplates {
 
 
                     if __name__ == "__main__":
-                        print(greet("Anvil Code"))
+                        print(greet("Nexus Code"))
                     """.trimIndent() + "\n"
                 )
                 File(root, "tests/test_main.py").writeText(
@@ -84,7 +84,66 @@ object WorkspaceTemplates {
             }
             WorkspaceTemplate.WEB_TS -> {
                 File(root, "src").mkdirs()
-                File(root, "README.md").writeText("# $projectName\n\nTypeScript web starter workspace.\n")
+                File(root, "README.md").writeText("# $projectName\n\nTypeScript & HTML/JS web starter workspace.\n")
+                File(root, "index.html").writeText(
+                    """
+                    <!doctype html>
+                    <html lang="en">
+                    <head>
+                      <meta charset="utf-8" />
+                      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+                      <title>$projectName</title>
+                      <link rel="stylesheet" href="styles.css" />
+                    </head>
+                    <body>
+                      <main class="shell">
+                        <h1>$projectName</h1>
+                        <p id="status">Ready for live preview.</p>
+                        <button id="test-btn" type="button">Test Interaction</button>
+                      </main>
+                      <script type="module" src="src/app.js"></script>
+                    </body>
+                    </html>
+                    """.trimIndent() + "\n"
+                )
+                File(root, "styles.css").writeText(
+                    """
+                    body {
+                      margin: 0;
+                      padding: 24px;
+                      font-family: system-ui, -apple-system, sans-serif;
+                      background: #0b1120;
+                      color: #e2e8f0;
+                    }
+                    .shell {
+                      max-width: 540px;
+                      margin: 0 auto;
+                      padding: 20px;
+                      border-radius: 14px;
+                      background: #111c34;
+                      border: 1px solid #263554;
+                    }
+                    button {
+                      padding: 10px 16px;
+                      border-radius: 8px;
+                      border: 0;
+                      background: #38bdf8;
+                      color: #082f49;
+                      font-weight: 700;
+                    }
+                    """.trimIndent() + "\n"
+                )
+                File(root, "src/app.js").writeText(
+                    """
+                    let clicks = 0;
+                    const status = document.getElementById("status");
+                    document.getElementById("test-btn")?.addEventListener("click", () => {
+                      clicks += 1;
+                      if (status) status.textContent = `Interactive check passed (${'$'}{clicks})`;
+                      console.log("Web app click:", clicks);
+                    });
+                    """.trimIndent() + "\n"
+                )
                 File(root, "package.json").writeText(
                     """
                     {

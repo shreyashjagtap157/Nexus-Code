@@ -1,6 +1,6 @@
-# Anvil Code
+# Nexus Code
 
-**Anvil Code** is a native Android agentic coding assistant built with Kotlin and Jetpack Compose. It works strictly on local project files, lets you connect your own LLM providers across four wire formats, requires human review for every proposed file change, and keeps a full undoable change journal.
+**Nexus Code** is a native Android agentic coding assistant built with Kotlin and Jetpack Compose. It works strictly on local project files, lets you connect your own LLM providers across four wire formats, requires human review for every proposed file change, and keeps a full undoable change journal.
 
 ## Features
 - **Multi-provider LLM connectivity** behind a single `LlmProviderAdapter` interface:

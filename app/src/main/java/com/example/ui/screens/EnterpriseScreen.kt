@@ -96,6 +96,7 @@ fun EnterpriseScreen(
     activePersonaId: String,
     onSelectPersona: (String) -> Unit,
     onOpenTaskWithPrompt: (String) -> Unit,
+    onOpenRefactorAgent: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -346,6 +347,11 @@ fun EnterpriseScreen(
                                     isBusy = false
                                 }
                             }) { Text("Syntax Lint") }
+
+                            Button(
+                                onClick = onOpenRefactorAgent,
+                                modifier = Modifier.testTag("enterprise_open_refactor_agent")
+                            ) { Text("Autonomous Refactor Agent") }
                         }
                     }
                     complexityCounts?.let { (low, med, high) ->

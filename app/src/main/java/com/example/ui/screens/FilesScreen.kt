@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +36,9 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Biotech
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -40,7 +46,10 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.rounded.Close
@@ -53,6 +62,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +73,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
@@ -70,6 +81,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -83,39 +95,73 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.agent.AutoTestRepairState
+import com.example.core.agent.LintIssue
+import com.example.core.agent.LintSeverity
 import com.example.core.model.AppSettings
 import com.example.core.model.FileNode
 import com.example.core.model.Workspace
+import com.example.core.tools.CodeCompletionEngine
+import com.example.core.tools.CodeCompletionItem
+import com.example.core.tools.CodeCompletionSuggestions
+import com.example.core.tools.CompletionKind
+import com.example.core.tools.CompletionSnippetSource
 import com.example.core.tools.FileTemplate
 import com.example.core.tools.FileTemplates
+import com.example.core.tools.GutterDiffKind
 import com.example.core.tools.SymbolSearchEngine
+import com.example.core.tools.TestCaseItem
+import com.example.core.tools.WorkspaceReplaceFileResult
 import com.example.enterprise.AstSymbolIndexer
 import com.example.enterprise.CodeSnippet
 import com.example.enterprise.ImportOptimizationResult
+import com.example.ui.AiLintFileState
 import com.example.ui.OpenFileState
 import com.example.ui.WorkspaceGrepMatch
+import com.example.ui.components.AppHapticTrigger
 import com.example.ui.components.AstStructurePanel
 import com.example.ui.components.CodeMinimap
 import com.example.ui.components.CodeReplPanel
 import com.example.ui.components.MarkdownPreviewPane
 import com.example.ui.components.ShimmerSkeletonBlock
 import com.example.ui.components.TestRunnerPanel
+import com.example.ui.components.WebPreviewPane
+import com.example.ui.components.rememberAppHapticPerformer
 import com.example.ui.syntax.SyntaxHighlighter
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
+import com.example.ui.theme.LocalGlassThemeConfig
+import com.example.ui.theme.LocalUiStylePreset
+import com.example.ui.theme.resolveAmbientGlowColor
+import com.example.ui.theme.resolveObsidianTintColor
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FilesScreen(
     workspace: Workspace?,
@@ -125,6 +171,7 @@ fun FilesScreen(
     splitViewEnabled: Boolean,
     secondaryTabPath: String?,
     grepResults: List<WorkspaceGrepMatch>,
+    workspaceReplacePreview: List<WorkspaceReplaceFileResult> = emptyList(),
     symbolResults: List<SymbolSearchEngine.SymbolMatch>,
     isSearchingWorkspace: Boolean,
     trashItems: List<Pair<File, String>>,
@@ -133,6 +180,7 @@ fun FilesScreen(
     deviceBinaries: Map<String, String?> = emptyMap(),
     sandboxCacheDir: File? = null,
     onInsertSnippet: (String) -> Unit = {},
+    onFormatOpenFile: () -> Unit = {},
     onRefactorWithAgent: (String) -> Unit = {},
     onSaveTestSnippet: ((title: String, code: String) -> Unit)? = null,
     onSaveReplSnippet: ((title: String, language: String, code: String) -> Unit)? = null,
@@ -161,7 +209,30 @@ fun FilesScreen(
     onRestoreTrash: (File, String) -> Unit,
     onInitGit: () -> Unit,
     onGrepSearch: (String, Boolean, Boolean) -> Unit,
-    onSymbolSearch: (String, String) -> Unit
+    onPreviewReplace: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onReplaceWorkspace: (String, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSymbolSearch: (String, String) -> Unit,
+    autoTestState: AutoTestRepairState = AutoTestRepairState(),
+    onToggleAutoTest: (Boolean) -> Unit = {},
+    onToggleAutoRepair: (Boolean) -> Unit = {},
+    onRunTestSuite: (List<TestCaseItem>?, Boolean) -> Unit = { _, _ -> },
+    onStopTestSuite: () -> Unit = {},
+    onRediscoverTests: () -> Unit = {},
+    onClearTestLogs: () -> Unit = {},
+    onOpenReview: () -> Unit = {},
+    onOpenRepairSession: (String) -> Unit = {},
+    onOpenWorkspaceFindReplace: (String) -> Unit = {},
+    onOpenThemeStudio: () -> Unit = {},
+    onOpenRefactorAgent: () -> Unit = {},
+    onOpenAiRefactor: () -> Unit = {},
+    aiLintByFile: Map<String, AiLintFileState> = emptyMap(),
+    autoAiLintEnabled: Boolean = true,
+    onRunAiLint: (String) -> Unit = {},
+    onToggleAutoAiLint: () -> Unit = {},
+    onApplyAiQuickFix: (String, LintIssue) -> Unit = { _, _ -> },
+    onRequestAiQuickFix: (String, Int, String) -> Unit = { _, _, _ -> },
+    onOpenAiLintDialog: () -> Unit = {},
+    onOpenAiUnitTestGenerator: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var explorerTab by remember { mutableIntStateOf(0) } // 0=Tree, 1=Search, 2=Symbols
@@ -173,11 +244,14 @@ fun FilesScreen(
     var replExpanded by remember { mutableStateOf(false) }
     var showTestRunner by remember { mutableStateOf(false) }
     var testRunnerExpanded by remember { mutableStateOf(false) }
-    var bottomPanelMode by remember { mutableIntStateOf(0) } // 0=REPL, 1=Tests
-    var splitRightMode by remember { mutableIntStateOf(0) } // 0=AST, 1=Second File
+    var showWebPreview by remember { mutableStateOf(false) }
+    var webPreviewExpanded by remember { mutableStateOf(false) }
+    var bottomPanelMode by remember { mutableIntStateOf(0) } // 0=REPL, 1=Tests, 2=WebPreview
+    var splitRightMode by remember { mutableIntStateOf(0) } // 0=AST, 1=Second File, 2=WebPreview
     var pendingJump by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var optimizeTrigger by remember { mutableLongStateOf(0L) }
     var activeEditorLine by remember(openFile?.relativePath) { mutableStateOf<Int?>(null) }
+    val wsRootFile = remember(workspace?.rootPath) { workspace?.rootPath?.takeIf { it.isNotBlank() }?.let { File(it) } }
 
     if (showCreateDialog != null) {
         val isDir = showCreateDialog == true
@@ -297,6 +371,35 @@ fun FilesScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
+                            onClick = { onOpenWorkspaceFindReplace(searchQuery) },
+                            modifier = Modifier.testTag("files_open_ws_find_replace")
+                        ) {
+                            Icon(
+                                Icons.Outlined.FindReplace,
+                                contentDescription = "Workspace Find & Replace (Diff Preview)",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (showWebPreview) {
+                                    showWebPreview = false
+                                    if (splitRightMode == 2) splitRightMode = if (splitViewEnabled) 1 else 0
+                                } else {
+                                    showWebPreview = true
+                                    splitRightMode = 2
+                                    bottomPanelMode = 2
+                                }
+                            },
+                            modifier = Modifier.testTag("files_open_web_preview")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Language,
+                                contentDescription = if (showWebPreview) "Hide HTML/JS live preview" else "Open HTML/JS live preview",
+                                tint = if (showWebPreview) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
                             onClick = {
                                 if (showTestRunner && bottomPanelMode == 1) {
                                     showTestRunner = false
@@ -328,6 +431,16 @@ fun FilesScreen(
                                 Icons.Rounded.Terminal,
                                 contentDescription = if (showReplPanel && bottomPanelMode == 0) "Hide code snippet REPL" else "Open code snippet REPL",
                                 tint = if (showReplPanel && bottomPanelMode == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenRefactorAgent,
+                            modifier = Modifier.testTag("files_open_refactor_agent")
+                        ) {
+                            Icon(
+                                Icons.Outlined.CleaningServices,
+                                contentDescription = "Open autonomous refactoring agent",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         IconButton(onClick = { showCreateDialog = false }, modifier = Modifier.testTag("files_new_file")) {
@@ -383,7 +496,11 @@ fun FilesScreen(
                     )
                     1 -> WorkspaceGrepPane(
                         results = grepResults,
+                        replacePreview = workspaceReplacePreview,
                         onSearch = onGrepSearch,
+                        onPreviewReplace = onPreviewReplace,
+                        onReplaceAll = onReplaceWorkspace,
+                        onOpenDiffDialog = { onOpenWorkspaceFindReplace(it) },
                         onJump = { path, line -> onOpenFile(path, line) },
                         modifier = Modifier.weight(1f)
                     )
@@ -458,7 +575,8 @@ fun FilesScreen(
                 }
                 if (openFile != null) {
                     val showDockedAst = twoPane && showAstPanel
-                    val useSplitRow = (canSplit && splitViewEnabled) || showDockedAst
+                    val showDockedPreview = twoPane && showWebPreview
+                    val useSplitRow = (canSplit && splitViewEnabled) || showDockedAst || showDockedPreview
                     if (useSplitRow) {
                         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             FileEditorPane(
@@ -472,9 +590,19 @@ fun FilesScreen(
                                 astEnabled = showAstPanel,
                                 replEnabled = showReplPanel && bottomPanelMode == 0,
                                 testsEnabled = showTestRunner && bottomPanelMode == 1,
+                                webPreviewEnabled = showWebPreview,
                                 requestedJump = pendingJump,
                                 optimizeTrigger = optimizeTrigger,
                                 onActiveLineChange = { activeEditorLine = it },
+                                onToggleWebPreview = {
+                                    if (showWebPreview && splitRightMode == 2) {
+                                        showWebPreview = false
+                                        splitRightMode = if (splitViewEnabled) 1 else 0
+                                    } else {
+                                        showWebPreview = true
+                                        splitRightMode = 2
+                                    }
+                                },
                                 onToggleTests = {
                                     if (showTestRunner && bottomPanelMode == 1) showTestRunner = false
                                     else { showTestRunner = true; bottomPanelMode = 1 }
@@ -486,6 +614,7 @@ fun FilesScreen(
                                 onToggleAst = {
                                     if (showAstPanel && splitRightMode == 0) {
                                         showAstPanel = false
+                                        if (showWebPreview) splitRightMode = 2
                                     } else {
                                         showAstPanel = true
                                         splitRightMode = 0
@@ -497,95 +626,146 @@ fun FilesScreen(
                                 },
                                 onBack = onCloseFile,
                                 onEdit = onEditContent,
+                                onFormat = onFormatOpenFile,
                                 onSave = onSaveFile,
                                 onUndo = onUndo,
                                 onRedo = onRedo,
                                 onToggleSoftWrap = onToggleSoftWrap,
+                                onOpenThemeStudio = onOpenThemeStudio,
+                                onOpenAiRefactor = onOpenAiRefactor,
+                                aiLintState = aiLintByFile[openFile.relativePath],
+                                autoAiLintEnabled = autoAiLintEnabled,
+                                onRunAiLint = { onRunAiLint(openFile.relativePath) },
+                                onToggleAutoAiLint = onToggleAutoAiLint,
+                                onApplyAiQuickFix = { issue -> onApplyAiQuickFix(openFile.relativePath, issue) },
+                                onRequestAiQuickFix = { line, msg -> onRequestAiQuickFix(openFile.relativePath, line, msg) },
+                                onOpenAiLintDialog = onOpenAiLintDialog,
+                                onOpenAiUnitTestGenerator = onOpenAiUnitTestGenerator,
                                 modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                             VerticalDivider()
-                            Column(modifier = Modifier.weight(if (canSplit) 0.85f else 0.78f).fillMaxHeight()) {
-                                if (canSplit && splitViewEnabled) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        FilterChip(
-                                            selected = splitRightMode == 0,
-                                            onClick = { splitRightMode = 0; showAstPanel = true },
-                                            label = { Text("AST", style = MaterialTheme.typography.labelSmall) },
-                                            modifier = Modifier.testTag("split_pane_ast_chip")
-                                        )
+                            Column(modifier = Modifier.weight(if (canSplit || splitRightMode == 2) 0.9f else 0.78f).fillMaxHeight()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = splitRightMode == 0,
+                                        onClick = { splitRightMode = 0; showAstPanel = true },
+                                        label = { Text("AST", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("split_pane_ast_chip")
+                                    )
+                                    if (canSplit && splitViewEnabled) {
                                         FilterChip(
                                             selected = splitRightMode == 1,
                                             onClick = { splitRightMode = 1 },
                                             label = { Text("File", style = MaterialTheme.typography.labelSmall) },
                                             modifier = Modifier.testTag("split_pane_file_chip")
                                         )
-                                        if (splitRightMode == 1 && secondaryFile != null) {
-                                            openTabs.filter { it.relativePath != openFile.relativePath }.forEach { opt ->
-                                                FilterChip(
-                                                    selected = opt.relativePath == secondaryFile.relativePath,
-                                                    onClick = { onSelectSecondaryTab(opt.relativePath) },
-                                                    label = { Text(opt.relativePath.substringAfterLast('/'), maxLines = 1) }
-                                                )
-                                            }
+                                    }
+                                    FilterChip(
+                                        selected = splitRightMode == 2,
+                                        onClick = { splitRightMode = 2; showWebPreview = true },
+                                        label = { Text("Web Preview", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("split_pane_web_preview_chip")
+                                    )
+                                    if (splitRightMode == 1 && secondaryFile != null) {
+                                        openTabs.filter { it.relativePath != openFile.relativePath }.forEach { opt ->
+                                            FilterChip(
+                                                selected = opt.relativePath == secondaryFile.relativePath,
+                                                onClick = { onSelectSecondaryTab(opt.relativePath) },
+                                                label = { Text(opt.relativePath.substringAfterLast('/'), maxLines = 1) }
+                                            )
                                         }
                                     }
-                                    HorizontalDivider()
                                 }
-                                if (splitRightMode == 0 || !splitViewEnabled) {
-                                    AstStructurePanel(
-                                        filePath = openFile.relativePath,
-                                        content = openFile.content,
-                                        activeLine = activeEditorLine,
-                                        onJumpToLine = { line ->
-                                            activeEditorLine = line
-                                            pendingJump = line to System.nanoTime()
-                                        },
-                                        onApplyContent = onEditContent,
-                                        onOptimizeImports = { optimizeTrigger = System.nanoTime() },
-                                        onRefactorWithAgent = onRefactorWithAgent,
-                                        onSaveTestSnippet = onSaveTestSnippet,
-                                        onClose = {
-                                            showAstPanel = false
-                                            if (splitViewEnabled) splitRightMode = 1
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else if (secondaryFile != null) {
-                                    FileEditorPane(
-                                        openFile = secondaryFile,
-                                        settings = settings,
-                                        snippets = snippets,
-                                        onInsertSnippet = { onEditTabContent(secondaryFile.relativePath, secondaryFile.content + "\n" + it) },
-                                        showBack = false,
-                                        showSplitToggle = false,
-                                        splitEnabled = true,
-                                        onToggleSplit = {},
-                                        onBack = {},
-                                        onEdit = { onEditTabContent(secondaryFile.relativePath, it) },
-                                        onSave = { onSaveTab(secondaryFile.relativePath) },
-                                        onUndo = { onUndoTab(secondaryFile.relativePath) },
-                                        onRedo = { onRedoTab(secondaryFile.relativePath) },
-                                        onToggleSoftWrap = onToggleSoftWrap,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            "Open a second file from the explorer to compare or edit side-by-side.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                HorizontalDivider()
+                                when {
+                                    splitRightMode == 2 -> {
+                                        WebPreviewPane(
+                                            workspaceRoot = wsRootFile,
+                                            activeFile = openFile,
+                                            openTabs = openTabs,
+                                            onCreateStarterHtml = {
+                                                onCreateFromTemplate("index.html", FileTemplates.byId("html_page"))
+                                            },
+                                            onClose = {
+                                                showWebPreview = false
+                                                splitRightMode = when {
+                                                    canSplit && splitViewEnabled -> 1
+                                                    else -> 0
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
                                         )
+                                    }
+                                    splitRightMode == 0 || !splitViewEnabled -> {
+                                        AstStructurePanel(
+                                            filePath = openFile.relativePath,
+                                            content = openFile.content,
+                                            activeLine = activeEditorLine,
+                                            onJumpToLine = { line ->
+                                                activeEditorLine = line
+                                                pendingJump = line to System.nanoTime()
+                                            },
+                                            onApplyContent = onEditContent,
+                                            onOptimizeImports = { optimizeTrigger = System.nanoTime() },
+                                            onRefactorWithAgent = onRefactorWithAgent,
+                                            onSaveTestSnippet = onSaveTestSnippet,
+                                            onClose = {
+                                                showAstPanel = false
+                                                splitRightMode = when {
+                                                    showWebPreview -> 2
+                                                    splitViewEnabled -> 1
+                                                    else -> 0
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    secondaryFile != null -> {
+                                        FileEditorPane(
+                                            openFile = secondaryFile,
+                                            settings = settings,
+                                            snippets = snippets,
+                                            onInsertSnippet = { onEditTabContent(secondaryFile.relativePath, secondaryFile.content + "\n" + it) },
+                                            showBack = false,
+                                            showSplitToggle = false,
+                                            splitEnabled = true,
+                                            onToggleSplit = {},
+                                            onBack = {},
+                                            onEdit = { onEditTabContent(secondaryFile.relativePath, it) },
+                                            onSave = { onSaveTab(secondaryFile.relativePath) },
+                                            onUndo = { onUndoTab(secondaryFile.relativePath) },
+                                            onRedo = { onRedoTab(secondaryFile.relativePath) },
+                                            onToggleSoftWrap = onToggleSoftWrap,
+                                            aiLintState = aiLintByFile[secondaryFile.relativePath],
+                                            autoAiLintEnabled = autoAiLintEnabled,
+                                            onRunAiLint = { onRunAiLint(secondaryFile.relativePath) },
+                                            onToggleAutoAiLint = onToggleAutoAiLint,
+                                            onApplyAiQuickFix = { issue -> onApplyAiQuickFix(secondaryFile.relativePath, issue) },
+                                            onRequestAiQuickFix = { line, msg -> onRequestAiQuickFix(secondaryFile.relativePath, line, msg) },
+                                            onOpenAiLintDialog = onOpenAiLintDialog,
+                                            onOpenAiUnitTestGenerator = onOpenAiUnitTestGenerator,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    else -> {
+                                        Box(
+                                            modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "Open a second file from the explorer to compare or edit side-by-side.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -602,9 +782,17 @@ fun FilesScreen(
                             astEnabled = showAstPanel,
                             replEnabled = showReplPanel && bottomPanelMode == 0,
                             testsEnabled = showTestRunner && bottomPanelMode == 1,
+                            webPreviewEnabled = showWebPreview,
                             requestedJump = pendingJump,
                             optimizeTrigger = optimizeTrigger,
                             onActiveLineChange = { activeEditorLine = it },
+                            onToggleWebPreview = {
+                                showWebPreview = !showWebPreview
+                                if (showWebPreview) {
+                                    splitRightMode = 2
+                                    bottomPanelMode = 2
+                                }
+                            },
                             onToggleTests = {
                                 if (showTestRunner && bottomPanelMode == 1) showTestRunner = false
                                 else { showTestRunner = true; bottomPanelMode = 1 }
@@ -620,10 +808,21 @@ fun FilesScreen(
                             },
                             onBack = onCloseFile,
                             onEdit = onEditContent,
+                            onFormat = onFormatOpenFile,
                             onSave = onSaveFile,
                             onUndo = onUndo,
                             onRedo = onRedo,
                             onToggleSoftWrap = onToggleSoftWrap,
+                            onOpenThemeStudio = onOpenThemeStudio,
+                            onOpenAiRefactor = onOpenAiRefactor,
+                            aiLintState = aiLintByFile[openFile.relativePath],
+                            autoAiLintEnabled = autoAiLintEnabled,
+                            onRunAiLint = { onRunAiLint(openFile.relativePath) },
+                            onToggleAutoAiLint = onToggleAutoAiLint,
+                            onApplyAiQuickFix = { issue -> onApplyAiQuickFix(openFile.relativePath, issue) },
+                            onRequestAiQuickFix = { line, msg -> onRequestAiQuickFix(openFile.relativePath, line, msg) },
+                            onOpenAiLintDialog = onOpenAiLintDialog,
+                            onOpenAiUnitTestGenerator = onOpenAiUnitTestGenerator,
                             modifier = Modifier.weight(1f)
                         )
                         if (!twoPane && showAstPanel) {
@@ -664,13 +863,16 @@ fun FilesScreen(
                     }
                 } else {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
                             Text(
                                 "Select a file, grep hit, or symbol to inspect or edit.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Button(onClick = { showReplPanel = true; bottomPanelMode = 0 }, modifier = Modifier.testTag("files_empty_open_repl")) {
                                     Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -681,46 +883,80 @@ fun FilesScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Test Runner")
                                 }
+                                Button(onClick = { showWebPreview = true; bottomPanelMode = 2; splitRightMode = 2 }, modifier = Modifier.testTag("files_empty_open_web_preview")) {
+                                    Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Web Preview")
+                                }
                             }
                         }
                     }
                 }
-                if (twoPane && (showReplPanel || showTestRunner)) {
+                val showBottomPreview = twoPane && openFile == null && showWebPreview
+                if (twoPane && (showReplPanel || showTestRunner || showBottomPreview)) {
                     HorizontalDivider()
-                    val wsRoot = workspace?.rootPath?.takeIf { it.isNotBlank() }?.let { File(it) }
-                    if (bottomPanelMode == 1 && showTestRunner || !showReplPanel) {
-                        TestRunnerPanel(
-                            workspaceRoot = wsRoot,
-                            allowedCommands = settings.allowedCommands,
-                            deviceBinaries = deviceBinaries,
-                            isExpanded = testRunnerExpanded,
-                            showExpandToggle = true,
-                            onToggleExpand = { testRunnerExpanded = !testRunnerExpanded },
-                            onJumpToLocation = { path, line ->
-                                if (path != workspace?.name) onOpenFile(path, line)
-                            },
-                            onAskAgentToFix = onRefactorWithAgent,
-                            onClose = { showTestRunner = false },
-                            modifier = Modifier.height(if (testRunnerExpanded) 410.dp else 270.dp)
-                        )
-                    } else {
-                        CodeReplPanel(
-                            openFilePath = openFile?.relativePath,
-                            openFileContent = openFile?.content,
-                            allowedCommands = settings.allowedCommands,
-                            deviceBinaries = deviceBinaries,
-                            sandboxCacheDir = sandboxCacheDir,
-                            isExpanded = replExpanded,
-                            showExpandToggle = true,
-                            onToggleExpand = { replExpanded = !replExpanded },
-                            onInsertOutput = { out ->
-                                if (openFile != null) onInsertSnippet(out)
-                            },
-                            onSaveSnippet = onSaveReplSnippet,
-                            onOpenSettings = onOpenSettings,
-                            onClose = { showReplPanel = false },
-                            modifier = Modifier.height(if (replExpanded) 390.dp else 255.dp)
-                        )
+                    when {
+                        bottomPanelMode == 2 && showBottomPreview || (!showReplPanel && !showTestRunner && showBottomPreview) -> {
+                            WebPreviewPane(
+                                workspaceRoot = wsRootFile,
+                                activeFile = openFile,
+                                openTabs = openTabs,
+                                isExpanded = webPreviewExpanded,
+                                showExpandToggle = true,
+                                onToggleExpand = { webPreviewExpanded = !webPreviewExpanded },
+                                onCreateStarterHtml = {
+                                    onCreateFromTemplate("index.html", FileTemplates.byId("html_page"))
+                                },
+                                onClose = { showWebPreview = false },
+                                modifier = Modifier.height(if (webPreviewExpanded) 460.dp else 320.dp)
+                            )
+                        }
+                        bottomPanelMode == 1 && showTestRunner || !showReplPanel -> {
+                            TestRunnerPanel(
+                                workspaceRoot = wsRootFile,
+                                allowedCommands = settings.allowedCommands,
+                                deviceBinaries = deviceBinaries,
+                                autoTestState = autoTestState,
+                                autoTestOnFileChange = settings.autoTestOnFileChange,
+                                autoRepairFailingTests = settings.autoRepairFailingTests,
+                                isExpanded = testRunnerExpanded,
+                                showExpandToggle = true,
+                                onToggleExpand = { testRunnerExpanded = !testRunnerExpanded },
+                                onToggleAutoTest = onToggleAutoTest,
+                                onToggleAutoRepair = onToggleAutoRepair,
+                                onRunSuite = onRunTestSuite,
+                                onStopRun = onStopTestSuite,
+                                onRediscover = onRediscoverTests,
+                                onClearLogs = onClearTestLogs,
+                                onOpenReview = onOpenReview,
+                                onOpenRepairSession = onOpenRepairSession,
+                                onJumpToLocation = { path, line ->
+                                    if (path != workspace?.name) onOpenFile(path, line)
+                                },
+                                onAskAgentToFix = onRefactorWithAgent,
+                                onClose = { showTestRunner = false },
+                                modifier = Modifier.height(if (testRunnerExpanded) 410.dp else 270.dp)
+                            )
+                        }
+                        else -> {
+                            CodeReplPanel(
+                                openFilePath = openFile?.relativePath,
+                                openFileContent = openFile?.content,
+                                allowedCommands = settings.allowedCommands,
+                                deviceBinaries = deviceBinaries,
+                                sandboxCacheDir = sandboxCacheDir,
+                                isExpanded = replExpanded,
+                                showExpandToggle = true,
+                                onToggleExpand = { replExpanded = !replExpanded },
+                                onInsertOutput = { out ->
+                                    if (openFile != null) onInsertSnippet(out)
+                                },
+                                onSaveSnippet = onSaveReplSnippet,
+                                onOpenSettings = onOpenSettings,
+                                onClose = { showReplPanel = false },
+                                modifier = Modifier.height(if (replExpanded) 390.dp else 255.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -759,11 +995,27 @@ fun FilesScreen(
                 onDismissRequest = { showTestRunner = false },
                 sheetState = testSheetState
             ) {
-                val wsRoot = workspace?.rootPath?.takeIf { it.isNotBlank() }?.let { File(it) }
                 TestRunnerPanel(
-                    workspaceRoot = wsRoot,
+                    workspaceRoot = wsRootFile,
                     allowedCommands = settings.allowedCommands,
                     deviceBinaries = deviceBinaries,
+                    autoTestState = autoTestState,
+                    autoTestOnFileChange = settings.autoTestOnFileChange,
+                    autoRepairFailingTests = settings.autoRepairFailingTests,
+                    onToggleAutoTest = onToggleAutoTest,
+                    onToggleAutoRepair = onToggleAutoRepair,
+                    onRunSuite = onRunTestSuite,
+                    onStopRun = onStopTestSuite,
+                    onRediscover = onRediscoverTests,
+                    onClearLogs = onClearTestLogs,
+                    onOpenReview = {
+                        showTestRunner = false
+                        onOpenReview()
+                    },
+                    onOpenRepairSession = { sid ->
+                        showTestRunner = false
+                        onOpenRepairSession(sid)
+                    },
                     onJumpToLocation = { path, line ->
                         showTestRunner = false
                         if (path != workspace?.name) onOpenFile(path, line)
@@ -774,6 +1026,26 @@ fun FilesScreen(
                     },
                     onClose = { showTestRunner = false },
                     modifier = Modifier.height(560.dp)
+                )
+            }
+        }
+
+        if (!twoPane && showWebPreview) {
+            val previewSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showWebPreview = false },
+                sheetState = previewSheetState
+            ) {
+                WebPreviewPane(
+                    workspaceRoot = wsRootFile,
+                    activeFile = openFile,
+                    openTabs = openTabs,
+                    onCreateStarterHtml = {
+                        showWebPreview = false
+                        onCreateFromTemplate("index.html", FileTemplates.byId("html_page"))
+                    },
+                    onClose = { showWebPreview = false },
+                    modifier = Modifier.height(590.dp)
                 )
             }
         }
@@ -883,13 +1155,80 @@ private fun FileTreeList(
 @Composable
 private fun WorkspaceGrepPane(
     results: List<WorkspaceGrepMatch>,
+    replacePreview: List<WorkspaceReplaceFileResult>,
     onSearch: (String, Boolean, Boolean) -> Unit,
+    onPreviewReplace: (String, Boolean, Boolean) -> Unit,
+    onReplaceAll: (String, String, Boolean, Boolean) -> Unit,
+    onOpenDiffDialog: (String) -> Unit,
     onJump: (String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val ext = LocalAnvilColors.current
     var query by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var showReplaceBar by remember { mutableStateOf(false) }
+    var showConfirmReplace by remember { mutableStateOf(false) }
     var useRegex by remember { mutableStateOf(false) }
     var caseSensitive by remember { mutableStateOf(false) }
+
+    if (showConfirmReplace && query.isNotEmpty()) {
+        val totalOccurrences = replacePreview.sumOf { it.replacementsCount }
+        AlertDialog(
+            onDismissRequest = { showConfirmReplace = false },
+            title = { Text("Replace Across Workspace?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (replacePreview.isNotEmpty()) {
+                            "Replace $totalOccurrences occurrence(s) of '$query' with '$replaceText' across ${replacePreview.size} file(s)?"
+                        } else {
+                            "Replace all matches of '$query' with '$replaceText' across workspace files?"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (replacePreview.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                replacePreview.take(8).forEach { f ->
+                                    Text(
+                                        "${f.relativePath} (${f.replacementsCount})",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (replacePreview.size > 8) {
+                                    Text("…and ${replacePreview.size - 8} more file(s)", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "Protected & binary files are skipped. All edits are saved in the Change Journal for 1-tap undo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmReplace = false
+                        onReplaceAll(query, replaceText, useRegex, caseSensitive)
+                    },
+                    modifier = Modifier.testTag("confirm_workspace_replace_all")
+                ) { Text("Replace All") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmReplace = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(modifier = modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -904,15 +1243,73 @@ private fun WorkspaceGrepPane(
                 Text("Go")
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = false,
+                onClick = { onOpenDiffDialog(query) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.FindReplace,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                },
+                label = { Text("Diff Dialog") },
+                modifier = Modifier.testTag("workspace_grep_diff_dialog")
+            )
+            FilterChip(
+                selected = showReplaceBar,
+                onClick = { showReplaceBar = !showReplaceBar },
+                label = { Text("Replace") },
+                modifier = Modifier.testTag("workspace_toggle_replace_chip")
+            )
             FilterChip(selected = useRegex, onClick = { useRegex = !useRegex }, label = { Text("Regex") })
-            FilterChip(selected = caseSensitive, onClick = { caseSensitive = !caseSensitive }, label = { Text("Match Case") })
+            FilterChip(selected = caseSensitive, onClick = { caseSensitive = !caseSensitive }, label = { Text("Case") })
             Text(
                 "${results.size} hit(s)",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterVertically).padding(start = 6.dp)
+                modifier = Modifier.padding(start = 4.dp)
             )
+        }
+        if (showReplaceBar) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = replaceText,
+                        onValueChange = { replaceText = it },
+                        placeholder = { Text("Replace with…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("workspace_replace_input")
+                    )
+                    OutlinedButton(
+                        onClick = { onPreviewReplace(query, useRegex, caseSensitive) },
+                        enabled = query.isNotEmpty(),
+                        modifier = Modifier.testTag("workspace_replace_preview_btn")
+                    ) { Text("Count") }
+                    Button(
+                        onClick = {
+                            onPreviewReplace(query, useRegex, caseSensitive)
+                            showConfirmReplace = true
+                        },
+                        enabled = query.isNotEmpty(),
+                        modifier = Modifier.testTag("workspace_replace_all_btn")
+                    ) { Text("Replace") }
+                }
+                if (replacePreview.isNotEmpty()) {
+                    val count = replacePreview.sumOf { it.replacementsCount }
+                    Text(
+                        "Ready: $count match(es) across ${replacePreview.size} file(s)",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = ext.success
+                    )
+                }
+            }
         }
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(results, key = { "${it.relativePath}:${it.lineNumber}:${it.lineText.hashCode()}" }) { hit ->
@@ -1020,22 +1417,37 @@ private fun FileEditorPane(
     astEnabled: Boolean = false,
     replEnabled: Boolean = false,
     testsEnabled: Boolean = false,
+    webPreviewEnabled: Boolean = false,
     requestedJump: Pair<Int, Long>? = null,
     optimizeTrigger: Long = 0L,
     onActiveLineChange: (Int?) -> Unit = {},
+    onToggleWebPreview: () -> Unit = {},
     onToggleTests: () -> Unit = {},
     onToggleRepl: () -> Unit = {},
     onToggleAst: () -> Unit = {},
     onToggleSplit: () -> Unit,
     onBack: () -> Unit,
     onEdit: (String) -> Unit,
+    onFormat: () -> Unit = {},
     onSave: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleSoftWrap: () -> Unit,
+    onOpenThemeStudio: () -> Unit = {},
+    onOpenAiRefactor: () -> Unit = {},
+    aiLintState: AiLintFileState? = null,
+    autoAiLintEnabled: Boolean = true,
+    onRunAiLint: () -> Unit = {},
+    onToggleAutoAiLint: () -> Unit = {},
+    onApplyAiQuickFix: (LintIssue) -> Unit = {},
+    onRequestAiQuickFix: (Int, String) -> Unit = { _, _ -> },
+    onOpenAiLintDialog: () -> Unit = {},
+    onOpenAiUnitTestGenerator: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
+    val glass = LocalGlassThemeConfig.current
+    val preset = LocalUiStylePreset.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val editorVScroll = rememberScrollState()
@@ -1044,11 +1456,73 @@ private fun FileEditorPane(
     var showFind by remember { mutableStateOf(false) }
     var showProblems by remember { mutableStateOf(false) }
     var showOutline by remember { mutableStateOf(false) }
+    var showInlineBlame by remember(openFile.relativePath) { mutableStateOf(false) }
     var showSnippetPicker by remember { mutableStateOf(false) }
     var pendingImportOpt by remember { mutableStateOf<ImportOptimizationResult?>(null) }
     var highlightedLine by remember(openFile.relativePath) { mutableStateOf<Int?>(null) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
+    var editorFieldValue by remember(openFile.relativePath) {
+        mutableStateOf(TextFieldValue(openFile.content, TextRange(openFile.content.length)))
+    }
+    LaunchedEffect(openFile.content) {
+        if (editorFieldValue.text != openFile.content) {
+            val safePos = editorFieldValue.selection.start.coerceIn(0, openFile.content.length)
+            editorFieldValue = TextFieldValue(openFile.content, TextRange(safePos))
+        }
+    }
+
+    val hapticPerformer = rememberAppHapticPerformer(settings.hapticFeedbackEnabled)
+    val completionSnippetSources = remember(snippets) {
+        snippets.map {
+            CompletionSnippetSource(
+                id = it.id,
+                title = it.title,
+                language = it.language,
+                content = it.content
+            )
+        }
+    }
+    val completionSuggestions = remember(
+        editorFieldValue.text,
+        editorFieldValue.selection.start,
+        openFile.relativePath,
+        completionSnippetSources,
+        editMode,
+        openFile.hexPreview
+    ) {
+        if (!editMode || openFile.hexPreview != null) {
+            CodeCompletionSuggestions(0, "", emptyList())
+        } else {
+            CodeCompletionEngine.suggestCompletions(
+                content = editorFieldValue.text,
+                cursorOffset = editorFieldValue.selection.start,
+                filePath = openFile.relativePath,
+                snippets = completionSnippetSources
+            )
+        }
+    }
+
+    fun acceptCodeCompletion(item: CodeCompletionItem) {
+        val (nextText, nextCursor) = CodeCompletionEngine.applyCompletion(
+            content = editorFieldValue.text,
+            cursorOffset = editorFieldValue.selection.start,
+            item = item
+        )
+        editorFieldValue = TextFieldValue(nextText, TextRange(nextCursor))
+        onEdit(nextText)
+        hapticPerformer(AppHapticTrigger.CODE_COMPLETION)
+    }
+
+    fun insertSymbolAtCursor(token: String, cursorOffsetInside: Int = token.length) {
+        val current = editorFieldValue
+        val selStart = current.selection.min.coerceIn(0, current.text.length)
+        val selEnd = current.selection.max.coerceIn(0, current.text.length)
+        val updated = current.text.substring(0, selStart) + token + current.text.substring(selEnd)
+        val nextCursor = (selStart + cursorOffsetInside).coerceIn(0, updated.length)
+        editorFieldValue = TextFieldValue(updated, TextRange(nextCursor))
+        onEdit(updated)
+    }
 
     fun jumpToLine(lineNumber: Int) {
         val clamped = lineNumber.coerceAtLeast(1)
@@ -1077,13 +1551,79 @@ private fun FileEditorPane(
     val highlighted = remember(openFile.content, language, ext.isDark) {
         SyntaxHighlighter.highlight(openFile.content, language, ext.isDark)
     }
-    val diagnostics = remember(openFile.content, openFile.relativePath, openFile.hexPreview) {
+    val localDiagnostics = remember(openFile.content, openFile.relativePath, openFile.hexPreview) {
         if (openFile.hexPreview != null || isMarkdown) emptyList()
         else AstSymbolIndexer.lintSyntaxTree(openFile.content, openFile.relativePath)
     }
-    val diagsByLine = remember(diagnostics) { diagnostics.groupBy { it.line } }
-    val errorCount = remember(diagnostics) { diagnostics.count { it.severity == "ERROR" } }
-    val warnCount = remember(diagnostics) { diagnostics.count { it.severity == "WARN" } }
+    val unifiedDiagnostics = remember(localDiagnostics, aiLintState?.report) {
+        val localMapped = localDiagnostics.map { d ->
+            UnifiedFileDiagnostic(
+                line = d.line,
+                endLine = d.line,
+                severity = d.severity,
+                message = d.message,
+                sourceLabel = "Syntax",
+                aiIssue = null
+            )
+        }
+        val aiMapped = aiLintState?.report?.issues.orEmpty().map { issue ->
+            UnifiedFileDiagnostic(
+                line = issue.line,
+                endLine = issue.endLine,
+                severity = when (issue.severity) {
+                    LintSeverity.ERROR -> "ERROR"
+                    LintSeverity.WARNING -> "WARN"
+                    LintSeverity.INFO -> "INFO"
+                },
+                message = issue.message,
+                sourceLabel = "AI Lint",
+                aiIssue = issue
+            )
+        }
+        (aiMapped + localMapped).sortedWith(
+            compareBy<UnifiedFileDiagnostic> { it.line }
+                .thenBy {
+                    when (it.severity) {
+                        "ERROR" -> 0
+                        "WARN" -> 1
+                        else -> 2
+                    }
+                }
+        )
+    }
+    val diagsByLine = remember(unifiedDiagnostics) {
+        buildMap<Int, List<UnifiedFileDiagnostic>> {
+            unifiedDiagnostics.forEach { d ->
+                val start = d.line.coerceAtLeast(1)
+                val end = d.endLine.coerceAtLeast(start).coerceAtMost(start + 12)
+                for (ln in start..end) {
+                    put(ln, getOrElse(ln) { emptyList() } + d)
+                }
+            }
+        }
+    }
+    val lineSeverityMap = remember(diagsByLine) {
+        diagsByLine.mapValues { (_, list) ->
+            when {
+                list.any { it.severity == "ERROR" } -> "ERROR"
+                list.any { it.severity == "WARN" } -> "WARN"
+                else -> "INFO"
+            }
+        }
+    }
+    val infoHighlightBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+    val lintHighlighted = remember(highlighted, lineSeverityMap, ext.isDark, infoHighlightBg) {
+        applyLintLineHighlights(
+            base = highlighted,
+            lineSeverity = lineSeverityMap,
+            errorBg = ext.dangerContainer.copy(alpha = 0.45f),
+            warnBg = ext.warningContainer.copy(alpha = 0.35f),
+            infoBg = infoHighlightBg
+        )
+    }
+    val errorCount = remember(unifiedDiagnostics) { unifiedDiagnostics.count { it.severity == "ERROR" } }
+    val warnCount = remember(unifiedDiagnostics) { unifiedDiagnostics.count { it.severity == "WARN" } }
+    val infoCount = remember(unifiedDiagnostics) { (unifiedDiagnostics.size - errorCount - warnCount).coerceAtLeast(0) }
     val outlineSymbols = remember(openFile.content, openFile.relativePath, showOutline) {
         if (!showOutline) emptyList()
         else AstSymbolIndexer.parseSymbols(openFile.content, openFile.relativePath)
@@ -1143,6 +1683,7 @@ private fun FileEditorPane(
                 Button(onClick = {
                     editMode = true
                     onEdit(opt.sortedContent)
+                    hapticPerformer(AppHapticTrigger.CODE_COMPLETION)
                     pendingImportOpt = null
                 }) { Text("Apply") }
             },
@@ -1167,6 +1708,7 @@ private fun FileEditorPane(
                                     editMode = true
                                     previewMarkdown = false
                                     onInsertSnippet(snip.content)
+                                    hapticPerformer(AppHapticTrigger.CODE_COMPLETION)
                                     showSnippetPicker = false
                                 },
                                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1245,8 +1787,33 @@ private fun FileEditorPane(
         )
     }
 
+    val toolbarTint = glass.resolveObsidianTintColor(MaterialTheme.colorScheme.surfaceContainer)
+    val toolbarGlow = glass.resolveAmbientGlowColor(MaterialTheme.colorScheme.primary)
+    val toolbarBg = if (preset == com.example.core.model.UiStylePreset.SWISS_MONO) {
+        MaterialTheme.colorScheme.surfaceContainer
+    } else if (ext.isDark) {
+        toolbarTint.copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.66f, 0.92f))
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = toolbarBg,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    width = 0.8.dp,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            toolbarGlow.copy(alpha = ((glass.ambientGlowIntensity / 100f) * 0.35f).coerceIn(0.08f, 0.38f)),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = androidx.compose.ui.graphics.RectangleShape
+                )
+        ) {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1257,7 +1824,7 @@ private fun FileEditorPane(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to file tree")
                         }
                     }
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                    Column(modifier = Modifier.weight(1f).widthIn(min = 100.dp).padding(horizontal = 6.dp)) {
                         Text(
                             text = openFile.relativePath + if (openFile.isDirty) " •" else "",
                             style = MaterialTheme.typography.titleSmall,
@@ -1276,119 +1843,252 @@ private fun FileEditorPane(
                         }
                     }
                     if (openFile.hexPreview == null) {
-                        IconButton(
-                            onClick = onToggleTests,
-                            modifier = Modifier.testTag("editor_tests_toggle")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Outlined.Science,
-                                contentDescription = if (testsEnabled) "Hide test runner" else "Open test runner",
-                                tint = if (testsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = onToggleRepl,
-                            modifier = Modifier.testTag("editor_repl_toggle")
-                        ) {
-                            Icon(
-                                Icons.Rounded.Terminal,
-                                contentDescription = if (replEnabled) "Hide snippet REPL" else "Open snippet REPL",
-                                tint = if (replEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isMarkdown) {
                             IconButton(
-                                onClick = { previewMarkdown = !previewMarkdown; if (previewMarkdown) editMode = false },
-                                modifier = Modifier.testTag("editor_markdown_preview_toggle")
+                                onClick = onToggleWebPreview,
+                                modifier = Modifier.testTag("editor_web_preview_toggle")
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Outlined.Article,
-                                    contentDescription = if (previewMarkdown) "Hide Markdown preview" else "Preview Markdown",
-                                    tint = if (previewMarkdown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        } else {
-                            IconButton(
-                                onClick = onToggleAst,
-                                modifier = Modifier.testTag("editor_ast_navigator_toggle")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.AccountTree,
-                                    contentDescription = if (astEnabled) "Hide AST structure navigator" else "Open AST structure navigator",
-                                    tint = if (astEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icons.Outlined.Language,
+                                    contentDescription = if (webPreviewEnabled) "Hide HTML/JS live preview" else "Open HTML/JS live preview",
+                                    tint = if (webPreviewEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             IconButton(
-                                onClick = { showOutline = true },
-                                modifier = Modifier.testTag("editor_quick_outline")
+                                onClick = onToggleTests,
+                                modifier = Modifier.testTag("editor_tests_toggle")
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.List, contentDescription = "Quick symbol outline")
+                                Icon(
+                                    Icons.Outlined.Science,
+                                    contentDescription = if (testsEnabled) "Hide test runner" else "Open test runner",
+                                    tint = if (testsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             IconButton(
-                                onClick = {
-                                    val opt = AstSymbolIndexer.optimizeImports(openFile.content)
-                                    pendingImportOpt = opt
-                                },
-                                modifier = Modifier.testTag("editor_optimize_imports")
+                                onClick = onToggleRepl,
+                                modifier = Modifier.testTag("editor_repl_toggle")
                             ) {
-                                Icon(Icons.Outlined.CleaningServices, contentDescription = "Optimize and sort imports")
+                                Icon(
+                                    Icons.Rounded.Terminal,
+                                    contentDescription = if (replEnabled) "Hide snippet REPL" else "Open snippet REPL",
+                                    tint = if (replEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            if (snippets.isNotEmpty()) {
+                            if (isMarkdown) {
                                 IconButton(
-                                    onClick = { showSnippetPicker = true },
-                                    modifier = Modifier.testTag("editor_insert_snippet")
+                                    onClick = { previewMarkdown = !previewMarkdown; if (previewMarkdown) editMode = false },
+                                    modifier = Modifier.testTag("editor_markdown_preview_toggle")
                                 ) {
-                                    Icon(Icons.Outlined.Code, contentDescription = "Insert code snippet")
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.Article,
+                                        contentDescription = if (previewMarkdown) "Hide Markdown preview" else "Preview Markdown",
+                                        tint = if (previewMarkdown) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onToggleAst,
+                                    modifier = Modifier.testTag("editor_ast_navigator_toggle")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.AccountTree,
+                                        contentDescription = if (astEnabled) "Hide AST structure navigator" else "Open AST structure navigator",
+                                        tint = if (astEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showOutline = true },
+                                    modifier = Modifier.testTag("editor_quick_outline")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.List, contentDescription = "Quick symbol outline")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val opt = AstSymbolIndexer.optimizeImports(openFile.content)
+                                        pendingImportOpt = opt
+                                    },
+                                    modifier = Modifier.testTag("editor_optimize_imports")
+                                ) {
+                                    Icon(Icons.Outlined.CleaningServices, contentDescription = "Optimize and sort imports")
+                                }
+                                if (snippets.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { showSnippetPicker = true },
+                                        modifier = Modifier.testTag("editor_insert_snippet")
+                                    ) {
+                                        Icon(Icons.Outlined.Code, contentDescription = "Insert code snippet")
+                                    }
                                 }
                             }
-                        }
-                        if (showSplitToggle) {
-                            IconButton(onClick = onToggleSplit, modifier = Modifier.testTag("editor_split_toggle")) {
+                            IconButton(
+                                onClick = onFormat,
+                                modifier = Modifier.testTag("editor_format_button")
+                            ) {
                                 Icon(
-                                    Icons.Rounded.Splitscreen,
-                                    contentDescription = if (splitEnabled) "Disable split view" else "Enable side-by-side split view",
-                                    tint = if (splitEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icons.Outlined.AutoFixHigh,
+                                    contentDescription = "Format file (JSON, XML, Markdown)",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                        IconButton(onClick = { editMode = !editMode; if (editMode) previewMarkdown = false }, modifier = Modifier.testTag("editor_toggle_mode")) {
-                            Icon(if (editMode) Icons.Rounded.Visibility else Icons.Outlined.Edit, contentDescription = if (editMode) "Switch to viewer" else "Switch to editor")
-                        }
-                        IconButton(onClick = { showFind = !showFind }) {
-                            Icon(Icons.Outlined.FindReplace, contentDescription = "Find and replace")
-                        }
-                        IconButton(onClick = onToggleSoftWrap) {
-                            Icon(Icons.AutoMirrored.Rounded.WrapText, contentDescription = "Toggle soft wrap", tint = if (settings.editorSoftWrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (editMode) {
-                            IconButton(onClick = onUndo, enabled = openFile.undoStack.isNotEmpty()) {
-                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
+                            if (openFile.blameLines.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { showInlineBlame = !showInlineBlame },
+                                    modifier = Modifier.testTag("editor_blame_toggle")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.History,
+                                        contentDescription = if (showInlineBlame) "Hide inline Git blame" else "Show inline Git blame",
+                                        tint = if (showInlineBlame) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            IconButton(onClick = onRedo, enabled = openFile.redoStack.isNotEmpty()) {
-                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
+                            if (showSplitToggle) {
+                                IconButton(onClick = onToggleSplit, modifier = Modifier.testTag("editor_split_toggle")) {
+                                    Icon(
+                                        Icons.Rounded.Splitscreen,
+                                        contentDescription = if (splitEnabled) "Disable split view" else "Enable side-by-side split view",
+                                        tint = if (splitEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
-                            IconButton(onClick = onSave, enabled = openFile.isDirty, modifier = Modifier.testTag("editor_save_button")) {
-                                Icon(Icons.Rounded.Save, contentDescription = "Save file", tint = if (openFile.isDirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            IconButton(onClick = { editMode = !editMode; if (editMode) previewMarkdown = false }, modifier = Modifier.testTag("editor_toggle_mode")) {
+                                Icon(if (editMode) Icons.Rounded.Visibility else Icons.Outlined.Edit, contentDescription = if (editMode) "Switch to viewer" else "Switch to editor")
+                            }
+                            IconButton(onClick = { showFind = !showFind }) {
+                                Icon(Icons.Outlined.FindReplace, contentDescription = "Find and replace")
+                            }
+                            IconButton(onClick = onToggleSoftWrap) {
+                                Icon(Icons.AutoMirrored.Rounded.WrapText, contentDescription = "Toggle soft wrap", tint = if (settings.editorSoftWrap) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(
+                                onClick = onOpenThemeStudio,
+                                modifier = Modifier.testTag("editor_theme_studio_btn")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Palette,
+                                    contentDescription = "Theme, ambient glow & editor font studio",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenAiRefactor,
+                                modifier = Modifier.testTag("editor_ai_refactor_btn")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.AutoFixHigh,
+                                    contentDescription = "AI Code Refactor Wizard",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenAiLintDialog,
+                                modifier = Modifier.testTag("editor_ai_lint_btn")
+                            ) {
+                                if (aiLintState?.isAnalyzing == true) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Outlined.BugReport,
+                                        contentDescription = "AI Static Code Analysis & Quick-Fixes",
+                                        tint = when {
+                                            errorCount > 0 -> ext.danger
+                                            warnCount > 0 -> ext.warning
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                }
+                            }
+                            if (!isMarkdown) {
+                                IconButton(
+                                    onClick = onOpenAiUnitTestGenerator,
+                                    modifier = Modifier.testTag("editor_ai_unit_test_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Biotech,
+                                        contentDescription = "AI Unit Test & Mock Generator",
+                                        tint = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
+                            if (editMode) {
+                                IconButton(onClick = onUndo, enabled = openFile.undoStack.isNotEmpty()) {
+                                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
+                                }
+                                IconButton(onClick = onRedo, enabled = openFile.redoStack.isNotEmpty()) {
+                                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
+                                }
+                                IconButton(onClick = onSave, enabled = openFile.isDirty, modifier = Modifier.testTag("editor_save_button")) {
+                                    Icon(Icons.Rounded.Save, contentDescription = "Save file", tint = if (openFile.isDirty) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
-                if (diagnostics.isNotEmpty() && openFile.hexPreview == null) {
+                val hasLintBanner = (unifiedDiagnostics.isNotEmpty() || aiLintState?.isAnalyzing == true || !aiLintState?.error.isNullOrBlank()) && openFile.hexPreview == null
+                if (hasLintBanner) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { showProblems = !showProblems }
-                            .background(if (errorCount > 0) ext.dangerContainer.copy(alpha = 0.55f) else ext.warningContainer.copy(alpha = 0.45f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .background(
+                                when {
+                                    errorCount > 0 -> ext.dangerContainer.copy(alpha = 0.55f)
+                                    warnCount > 0 -> ext.warningContainer.copy(alpha = 0.45f)
+                                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                                }
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (aiLintState?.isAnalyzing == true) {
+                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.8.dp)
+                        }
+                        val statusLabel = buildString {
+                            if (aiLintState?.isAnalyzing == true) append("AI Lint analyzing • ")
+                            append("$errorCount err • $warnCount warn • $infoCount info")
+                            aiLintState?.providerName?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+                        }
                         Text(
-                            text = "Diagnostics: $errorCount error(s) • $warnCount warning(s) • ${diagnostics.size - errorCount - warnCount} info",
+                            text = statusLabel,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 11.sp,
-                            color = if (errorCount > 0) ext.danger else ext.warning,
-                            fontWeight = FontWeight.SemiBold
+                            color = when {
+                                errorCount > 0 -> ext.danger
+                                warnCount > 0 -> ext.warning
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = if (autoAiLintEnabled) "Auto: ON" else "Auto: OFF",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (autoAiLintEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onToggleAutoAiLint() }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("editor_toggle_auto_lint")
+                        )
+                        Text(
+                            text = "Analyze",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { onOpenAiLintDialog() }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("editor_open_lint_report")
                         )
                         Text(
                             text = if (showProblems) "Hide" else "Show",
@@ -1402,27 +2102,77 @@ private fun FileEditorPane(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            diagnostics.take(8).forEach { d ->
+                            aiLintState?.error?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(ext.dangerContainer.copy(alpha = 0.4f))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "AI Lint: $errMsg",
+                                        fontSize = 10.sp,
+                                        color = ext.danger,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onRunAiLint) {
+                                        Text("Retry", fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            unifiedDiagnostics.take(12).forEach { d ->
                                 val tint = when (d.severity) {
                                     "ERROR" -> ext.danger
                                     "WARN" -> ext.warning
                                     else -> MaterialTheme.colorScheme.primary
                                 }
-                                Text(
-                                    "[${d.severity}] L${d.line}: ${d.message}",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    color = tint,
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(if (highlightedLine == d.line) tint.copy(alpha = 0.14f) else Color.Transparent)
                                         .clickable { jumpToLine(d.line) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "[${d.sourceLabel} ${d.severity}] L${d.line}: ${d.message}",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = tint,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    val aiIssue = d.aiIssue
+                                    if (aiIssue != null && aiIssue.suggestedFix.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { onApplyAiQuickFix(aiIssue) },
+                                            modifier = Modifier.testTag("diag_quick_fix_${d.line}")
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, modifier = Modifier.size(13.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(aiIssue.fixTitle.ifBlank { "Fix" }, fontSize = 10.sp)
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { onRequestAiQuickFix(d.line, d.message) },
+                                            enabled = aiLintState?.isAnalyzing != true,
+                                            modifier = Modifier.testTag("diag_ai_fix_${d.line}")
+                                        ) {
+                                            Text("AI Fix", fontSize = 10.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1469,20 +2219,35 @@ private fun FileEditorPane(
             )
         } else {
             val lines = remember(openFile.content) { openFile.content.split("\n") }
-            val gutterWidth = (lines.size.toString().length.coerceAtLeast(2) * 10 + 16).dp
+            val blameExtraWidth = if (showInlineBlame && openFile.blameLines.isNotEmpty()) 96.dp else 0.dp
+            val gutterWidth = (lines.size.toString().length.coerceAtLeast(2) * 10 + 22).dp + blameExtraWidth
             val hScroll = rememberScrollState()
 
+            val editorGlowColor = glass.resolveAmbientGlowColor(MaterialTheme.colorScheme.primary)
+            val editorGlowAlpha = ((glass.ambientGlowIntensity / 100f) * if (ext.isDark) 0.12f else 0.07f).coerceIn(0f, 0.14f)
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .background(ext.codeSurface)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                editorGlowColor.copy(alpha = editorGlowAlpha),
+                                Color.Transparent,
+                                editorGlowColor.copy(alpha = editorGlowAlpha * 0.45f)
+                            )
+                        )
+                    )
                     .verticalScroll(editorVScroll)
                     .padding(vertical = 8.dp)
             ) {
-                Column(modifier = Modifier.width(gutterWidth + 10.dp).padding(end = 8.dp)) {
+                Column(modifier = Modifier.width(gutterWidth).padding(end = 6.dp)) {
                     lines.forEachIndexed { idx, _ ->
                         val lineNum = idx + 1
                         val lineDiags = diagsByLine[lineNum]
+                        val diffKind = openFile.diffMarkers[lineNum]
+                        val blameInfo = if (showInlineBlame) openFile.blameLines[lineNum] else null
                         val isHighlighted = highlightedLine == lineNum
                         Row(
                             modifier = Modifier
@@ -1497,6 +2262,18 @@ private fun FileEditorPane(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (blameInfo != null) {
+                                Text(
+                                    text = "${blameInfo.shortCommit.take(5)} ${blameInfo.author.take(7)}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.sp,
+                                    lineHeight = (settings.editorFontSizeSp * 1.45f).sp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier.weight(1f).padding(end = 4.dp)
+                                )
+                            }
                             if (!lineDiags.isNullOrEmpty()) {
                                 val dotColor = when {
                                     lineDiags.any { it.severity == "ERROR" } -> ext.danger
@@ -1506,13 +2283,32 @@ private fun FileEditorPane(
                                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
                                 Spacer(Modifier.width(3.dp))
                             }
+                            val lineNumColor = when {
+                                isHighlighted -> MaterialTheme.colorScheme.primary
+                                lineDiags?.any { it.severity == "ERROR" } == true -> ext.danger
+                                lineDiags?.any { it.severity == "WARN" } == true -> ext.warning
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
                             Text(
                                 text = "$lineNum",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = settings.editorFontSizeSp.sp,
                                 lineHeight = (settings.editorFontSizeSp * 1.45f).sp,
-                                fontWeight = if (isHighlighted) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                fontWeight = if (isHighlighted || !lineDiags.isNullOrEmpty()) FontWeight.Bold else FontWeight.Normal,
+                                color = lineNumColor
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(with(density) { (settings.editorFontSizeSp * 1.35f).sp.toDp() })
+                                    .background(
+                                        when (diffKind) {
+                                            GutterDiffKind.ADDED -> ext.diffAddText
+                                            GutterDiffKind.MODIFIED -> ext.warning
+                                            null -> Color.Transparent
+                                        }
+                                    )
                             )
                         }
                     }
@@ -1521,9 +2317,23 @@ private fun FileEditorPane(
                 else Modifier.weight(1f).horizontalScroll(hScroll).padding(end = 24.dp)
 
                 if (editMode) {
+                    val editorVisualTransform = remember(lintHighlighted) {
+                        VisualTransformation { input ->
+                            if (input.text == lintHighlighted.text) {
+                                TransformedText(lintHighlighted, OffsetMapping.Identity)
+                            } else {
+                                TransformedText(input, OffsetMapping.Identity)
+                            }
+                        }
+                    }
                     BasicTextField(
-                        value = openFile.content,
-                        onValueChange = onEdit,
+                        value = editorFieldValue,
+                        onValueChange = { nextVal ->
+                            val textChanged = nextVal.text != editorFieldValue.text
+                            editorFieldValue = nextVal
+                            if (textChanged) onEdit(nextVal.text)
+                        },
+                        visualTransformation = editorVisualTransform,
                         textStyle = TextStyle(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = settings.editorFontSizeSp.sp,
@@ -1531,11 +2341,22 @@ private fun FileEditorPane(
                             color = MaterialTheme.colorScheme.onSurface
                         ),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = codeMod.testTag("code_editor_input")
+                        modifier = codeMod
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Tab &&
+                                    completionSuggestions.prefix.isNotEmpty() && completionSuggestions.items.isNotEmpty()
+                                ) {
+                                    acceptCodeCompletion(completionSuggestions.items.first())
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .testTag("code_editor_input")
                     )
                 } else {
                     Text(
-                        text = highlighted,
+                        text = lintHighlighted,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = settings.editorFontSizeSp.sp,
                         lineHeight = (settings.editorFontSizeSp * 1.45f).sp,
@@ -1547,6 +2368,225 @@ private fun FileEditorPane(
                         content = openFile.content,
                         modifier = Modifier.padding(end = 6.dp)
                     )
+                }
+            }
+            if (editMode) {
+                if (completionSuggestions.items.isNotEmpty()) {
+                    CodeCompletionBar(
+                        prefix = completionSuggestions.prefix,
+                        items = completionSuggestions.items,
+                        onAccept = ::acceptCodeCompletion
+                    )
+                }
+                CodingSymbolAccessoryBar(
+                    onInsert = { token, offset -> insertSymbolAtCursor(token, offset) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeCompletionBar(
+    prefix: String,
+    items: List<CodeCompletionItem>,
+    onAccept: (CodeCompletionItem) -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+            .testTag("editor_code_completion_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (prefix.isNotBlank()) {
+                Text(
+                    text = "Tab ⇥",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            items.forEachIndexed { idx, item ->
+                val kindTint = when (item.kind) {
+                    CompletionKind.SYMBOL -> MaterialTheme.colorScheme.primary
+                    CompletionKind.METHOD -> ext.success
+                    CompletionKind.KEYWORD -> ext.reasoning
+                    CompletionKind.SNIPPET -> ext.warning
+                }
+                Surface(
+                    onClick = { onAccept(item) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (idx == 0 && prefix.isNotBlank()) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .border(
+                            width = 0.6.dp,
+                            color = if (idx == 0 && prefix.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else ext.borderSubtle,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .testTag("code_completion_chip_${item.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = item.kind.badge,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = kindTint
+                        )
+                        Text(
+                            text = item.label,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = item.detail,
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class UnifiedFileDiagnostic(
+    val line: Int,
+    val endLine: Int,
+    val severity: String,
+    val message: String,
+    val sourceLabel: String,
+    val aiIssue: LintIssue? = null
+)
+
+internal fun applyLintLineHighlights(
+    base: AnnotatedString,
+    lineSeverity: Map<Int, String>,
+    errorBg: Color,
+    warnBg: Color,
+    infoBg: Color
+): AnnotatedString {
+    if (lineSeverity.isEmpty() || base.text.isEmpty()) return base
+    val text = base.text
+    return buildAnnotatedString {
+        append(base)
+        var lineNum = 1
+        var lineStart = 0
+        val n = text.length
+        while (lineStart <= n) {
+            val nextNl = text.indexOf('\n', lineStart)
+            val lineEnd = if (nextNl >= 0) nextNl else n
+            val sev = lineSeverity[lineNum]
+            if (sev != null && lineEnd > lineStart) {
+                val bg = when (sev) {
+                    "ERROR" -> errorBg
+                    "WARN" -> warnBg
+                    else -> infoBg
+                }
+                addStyle(
+                    style = SpanStyle(
+                        background = bg,
+                        textDecoration = if (sev == "ERROR" || sev == "WARN") TextDecoration.Underline else null
+                    ),
+                    start = lineStart,
+                    end = lineEnd
+                )
+            }
+            if (nextNl < 0) break
+            lineStart = nextNl + 1
+            lineNum++
+        }
+    }
+}
+
+private data class SymbolKey(val label: String, val token: String, val cursorOffset: Int = token.length)
+
+private val codingSymbolKeys = listOf(
+    SymbolKey("Tab", "    "),
+    SymbolKey("{}", "{}", 1),
+    SymbolKey("()", "()", 1),
+    SymbolKey("[]", "[]", 1),
+    SymbolKey("\"\"", "\"\"", 1),
+    SymbolKey("''", "''", 1),
+    SymbolKey("<>", "<>", 1),
+    SymbolKey("=", " = "),
+    SymbolKey("=>", " => "),
+    SymbolKey("->", " -> "),
+    SymbolKey(":", ":"),
+    SymbolKey(";", ";"),
+    SymbolKey(".", "."),
+    SymbolKey(",", ", "),
+    SymbolKey("/", "/"),
+    SymbolKey("\\", "\\"),
+    SymbolKey("$", "$"),
+    SymbolKey("!", "!"),
+    SymbolKey("_", "_")
+)
+
+@Composable
+private fun CodingSymbolAccessoryBar(
+    onInsert: (token: String, cursorOffset: Int) -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, ext.borderSubtle)
+            .testTag("editor_symbol_accessory_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            codingSymbolKeys.forEach { key ->
+                Surface(
+                    onClick = { onInsert(key.token, key.cursorOffset) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .border(0.5.dp, ext.borderSubtle, RoundedCornerShape(8.dp))
+                        .testTag("sym_key_${key.label}")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = key.label,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }

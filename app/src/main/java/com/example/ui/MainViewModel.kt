@@ -13,8 +13,20 @@ import com.example.core.agent.AgentInteractionGate
 import com.example.core.agent.AgentLoop
 import com.example.core.agent.AgentPersistence
 import com.example.core.agent.AgentToolBridge
+import com.example.core.agent.AiCodeLintEngine
+import com.example.core.agent.AiLintReport
 import com.example.core.agent.ArenaResult
+import com.example.core.agent.AutoTestAgentPhase
+import com.example.core.agent.AutoTestLogEntry
+import com.example.core.agent.AutoTestRepairState
+import com.example.core.agent.AutonomousTestRepairEngine
+import com.example.core.agent.CodeRefactorAgentEngine
 import com.example.core.agent.DiffReviewFeedback
+import com.example.core.agent.LintIssue
+import com.example.core.agent.RefactorCleanupPlan
+import com.example.core.agent.RefactorScanReport
+import com.example.core.agent.StagedGitReviewEngine
+import com.example.core.agent.StagedGitReviewReport
 import com.example.core.model.AgentMessage
 import com.example.core.model.AppSettings
 import com.example.core.model.ApprovalMode
@@ -47,8 +59,15 @@ import com.example.core.storage.PathGuard
 import com.example.core.storage.SessionExporter
 import com.example.core.storage.VaultAuditEntry
 import com.example.core.storage.VaultCredentialMeta
+import com.example.core.storage.VaultEndpointValidationResult
+import com.example.core.storage.VaultLogic
 import com.example.core.storage.WorkspaceTemplate
 import com.example.core.tools.AnalyticsSnapshot
+import com.example.core.tools.BudgetAlertSeverity
+import com.example.core.tools.BudgetPreflightAssessment
+import com.example.core.tools.BudgetRunKind
+import com.example.core.tools.BudgetThresholdEvaluator
+import com.example.core.tools.CodeFormatter
 import com.example.core.tools.CommandRunner
 import com.example.core.tools.DiffEngine
 import com.example.core.tools.DiffSummaryCalculator
@@ -57,18 +76,38 @@ import com.example.core.tools.FileTemplate
 import com.example.core.tools.GitCommitDetail
 import com.example.core.tools.GitStashInfo
 import com.example.core.tools.GitTagInfo
+import com.example.core.tools.GutterDiffKind
 import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.core.tools.SymbolSearchEngine
+import com.example.core.tools.TestCaseItem
+import com.example.core.tools.TestRunnerEngine
+import com.example.core.tools.TestRunnerEvent
+import com.example.core.tools.TestStatus
 import com.example.core.tools.ToolContext
 import com.example.core.tools.ToolExecutionOutcome
 import com.example.core.tools.TotalDiffSummary
+import com.example.core.tools.WorkspaceReplaceFileResult
+import com.example.core.tools.WorkspaceReplacePreviewReport
+import com.example.core.tools.WorkspaceSearchReplaceEngine
+import com.example.core.tools.EndpointOperationKind
+import com.example.core.tools.MultiProviderTelemetryState
+import com.example.core.tools.withEndpointTelemetry
+import com.example.ui.components.AppHapticTrigger
+import com.example.enterprise.BlameLine
+import com.example.enterprise.EnterpriseGitExtras
+import com.example.enterprise.MergeConflictBlock
 import com.example.service.AgentForegroundService
+import com.example.service.BudgetNotificationHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -77,10 +116,33 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 data class PendingCommandPrompt(
     val commandLine: String,
-    val deferred: CompletableDeferred<Boolean>
+    val deferred: CompletableDeferred<Boolean>,
+    val canWhitelist: Boolean = false,
+    val executableKey: String = ""
+)
+
+data class AiLintFileState(
+    val isAnalyzing: Boolean = false,
+    val report: AiLintReport? = null,
+    val error: String? = null,
+    val providerName: String? = null
+)
+
+data class PendingBudgetPrompt(
+    val id: String = UUID.randomUUID().toString(),
+    val runKind: BudgetRunKind,
+    val promptText: String,
+    val primaryProvider: ProviderProfile,
+    val architectId: String = "",
+    val coderId: String = "",
+    val arenaProviderIds: List<String> = emptyList(),
+    val existingSessionId: String? = null,
+    val createNewSession: Boolean = false,
+    val assessment: BudgetPreflightAssessment
 )
 
 data class OpenFileState(
@@ -93,7 +155,9 @@ data class OpenFileState(
     val pageStart: Int = 1,
     val isDirty: Boolean = false,
     val undoStack: List<String> = emptyList(),
-    val redoStack: List<String> = emptyList()
+    val redoStack: List<String> = emptyList(),
+    val diffMarkers: Map<Int, GutterDiffKind> = emptyMap(),
+    val blameLines: Map<Int, BlameLine> = emptyMap()
 )
 
 data class GitUiState(
@@ -105,6 +169,21 @@ data class GitUiState(
     val selectedCommit: GitCommitDetail? = null,
     val aiCommitDraft: String = "",
     val isGeneratingCommit: Boolean = false,
+    val remoteUrl: String = "",
+    val gitUsername: String = "x-access-token",
+    val hasGitToken: Boolean = false,
+    val tokenFingerprint: String = "",
+    val aheadCount: Int = 0,
+    val behindCount: Int = 0,
+    val isMergingState: Boolean = false,
+    val pendingConflictPrompt: Boolean = false,
+    val isSyncingRemote: Boolean = false,
+    val lastSyncSummary: String? = null,
+    val mergeConflicts: List<MergeConflictBlock> = emptyList(),
+    val isAuditingStaged: Boolean = false,
+    val autoAuditOnStage: Boolean = false,
+    val selectedAuditProviderId: String? = null,
+    val stagedAuditReport: StagedGitReviewReport? = null,
     val error: String? = null
 )
 
@@ -140,8 +219,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val c = app.container
     private val db = c.database
 
-    val settings: StateFlow<AppSettings> = c.preferences.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+    val settings: StateFlow<AppSettings> = c.preferences.settingsState
+
+    private val _isStartupReady = MutableStateFlow(true)
+    val isStartupReady: StateFlow<Boolean> = _isStartupReady.asStateFlow()
 
     val providers: StateFlow<List<ProviderProfile>> = db.providerDao().observeAll()
         .map { list -> list.map { with(EntityMappers) { it.toModel(c.secretVault.hasApiKey(it.id)) } } }
@@ -207,6 +288,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _grepResults = MutableStateFlow<List<WorkspaceGrepMatch>>(emptyList())
     val grepResults: StateFlow<List<WorkspaceGrepMatch>> = _grepResults.asStateFlow()
 
+    private val _workspaceReplacePreview = MutableStateFlow<List<WorkspaceReplaceFileResult>>(emptyList())
+    val workspaceReplacePreview: StateFlow<List<WorkspaceReplaceFileResult>> = _workspaceReplacePreview.asStateFlow()
+
+    private val _workspaceReplaceDiffReport = MutableStateFlow<WorkspaceReplacePreviewReport?>(null)
+    val workspaceReplaceDiffReport: StateFlow<WorkspaceReplacePreviewReport?> = _workspaceReplaceDiffReport.asStateFlow()
+
+    private val _isGeneratingReplaceDiff = MutableStateFlow(false)
+    val isGeneratingReplaceDiff: StateFlow<Boolean> = _isGeneratingReplaceDiff.asStateFlow()
+
+    private val _autoTestState = MutableStateFlow(AutoTestRepairState())
+    val autoTestState: StateFlow<AutoTestRepairState> = _autoTestState.asStateFlow()
+
+    private val _refactorScanReport = MutableStateFlow<RefactorScanReport?>(null)
+    val refactorScanReport: StateFlow<RefactorScanReport?> = _refactorScanReport.asStateFlow()
+
+    private val _isScanningRefactor = MutableStateFlow(false)
+    val isScanningRefactor: StateFlow<Boolean> = _isScanningRefactor.asStateFlow()
+
+    private val _isExecutingRefactorPlan = MutableStateFlow(false)
+    val isExecutingRefactorPlan: StateFlow<Boolean> = _isExecutingRefactorPlan.asStateFlow()
+
+    private val _lastRefactorSummary = MutableStateFlow<String?>(null)
+    val lastRefactorSummary: StateFlow<String?> = _lastRefactorSummary.asStateFlow()
+
+    private var autoTestJob: Job? = null
+    @Volatile
+    private var suppressAutoTestHook = false
+
     private val _isSearchingWorkspace = MutableStateFlow(false)
     val isSearchingWorkspace: StateFlow<Boolean> = _isSearchingWorkspace.asStateFlow()
 
@@ -246,6 +355,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
+    val providerRouter: com.example.core.provider.ProviderRouter get() = c.providerRouter
+    suspend fun resolveApiKey(providerId: String): String = withContext(Dispatchers.IO) {
+        c.secretVault.resolveActiveApiKey(providerId, false).second
+    }
+
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
@@ -259,7 +373,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val credentials: List<VaultCredentialMeta> = emptyList(),
         val policies: Map<String, KeyRotationPolicy> = emptyMap(),
         val auditLog: List<VaultAuditEntry> = emptyList(),
-        val isPingingAll: Boolean = false
+        val isPingingAll: Boolean = false,
+        val keystoreVerified: Boolean = true,
+        val keystoreStatus: String = "AndroidKeyStore AES-256-GCM",
+        val endpointValidations: Map<String, VaultEndpointValidationResult> = emptyMap(),
+        val validatingKeyIds: Set<String> = emptySet(),
+        val draftValidation: VaultEndpointValidationResult? = null,
+        val isValidatingDraft: Boolean = false
     )
 
     private val _vaultState = MutableStateFlow(VaultUiState())
@@ -267,6 +387,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingCommand = MutableStateFlow<PendingCommandPrompt?>(null)
     val pendingCommand: StateFlow<PendingCommandPrompt?> = _pendingCommand.asStateFlow()
+
+    private val _pendingBudgetPrompt = MutableStateFlow<PendingBudgetPrompt?>(null)
+    val pendingBudgetPrompt: StateFlow<PendingBudgetPrompt?> = _pendingBudgetPrompt.asStateFlow()
+
+    private val alertedMilestonesBySession = mutableMapOf<String, MutableSet<String>>()
 
     private val _deviceBinaries = MutableStateFlow<Map<String, String?>>(emptyMap())
     val deviceBinaries: StateFlow<Map<String, String?>> = _deviceBinaries.asStateFlow()
@@ -279,6 +404,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isRunningTerminalCmd = MutableStateFlow(false)
     val isRunningTerminalCmd: StateFlow<Boolean> = _isRunningTerminalCmd.asStateFlow()
+
+    private val _terminalCwdRel = MutableStateFlow("")
+    val terminalCwdRel: StateFlow<String> = _terminalCwdRel.asStateFlow()
+
+    private val _terminalStreamingOutput = MutableStateFlow("")
+    val terminalStreamingOutput: StateFlow<String> = _terminalStreamingOutput.asStateFlow()
+
+    private val _terminalActiveCommand = MutableStateFlow<String?>(null)
+    val terminalActiveCommand: StateFlow<String?> = _terminalActiveCommand.asStateFlow()
+
+    private val _aiLintByFile = MutableStateFlow<Map<String, AiLintFileState>>(emptyMap())
+    val aiLintByFile: StateFlow<Map<String, AiLintFileState>> = _aiLintByFile.asStateFlow()
+
+    private val _autoAiLintEnabled = MutableStateFlow(true)
+    val autoAiLintEnabled: StateFlow<Boolean> = _autoAiLintEnabled.asStateFlow()
+
+    private val activeTerminalProcess = AtomicReference<Process?>(null)
+    private var activeTerminalJob: Job? = null
+    private var activeAiLintJob: Job? = null
 
     private val _quickOpenRecents = MutableStateFlow<List<String>>(emptyList())
     val quickOpenRecents: StateFlow<List<String>> = _quickOpenRecents.asStateFlow()
@@ -317,6 +461,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionAnalyticsCalculator.compute(emptyList(), emptyList(), emptyList(), emptyMap())
     )
 
+    val telemetryState: StateFlow<MultiProviderTelemetryState> = c.telemetryTracker.state
+
+    private val _hapticEvents = MutableSharedFlow<AppHapticTrigger>(extraBufferCapacity = 16)
+    val hapticEvents: SharedFlow<AppHapticTrigger> = _hapticEvents.asSharedFlow()
+
+    fun emitHaptic(trigger: AppHapticTrigger) {
+        if (settings.value.hapticFeedbackEnabled) {
+            _hapticEvents.tryEmit(trigger)
+        }
+    }
+
+    fun clearEndpointTelemetry() {
+        c.telemetryTracker.clearSessionTelemetry()
+    }
+
     private var activeAgentJob: Job? = null
     private var messageObserverJob: Job? = null
     private val readFileHashes = mutableMapOf<String, String>()
@@ -324,18 +483,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         c.stopActiveTask = { stopActiveTask() }
         viewModelScope.launch {
-            // Mark any sessions left RUNNING from previous process death as INTERRUPTED
-            val stuck = db.sessionDao().getActiveSessions()
-            stuck.forEach { s ->
-                if (s.status == SessionStatus.RUNNING.name) {
-                    db.sessionDao().updateStatus(s.id, SessionStatus.INTERRUPTED.name, System.currentTimeMillis())
-                }
+            settings.collect { s ->
+                c.telemetryTracker.updateCustomRates(s.pricingRates)
             }
-            val starter = c.workspaceRepo.ensureStarterWorkspace()
-            _activeWorkspaceId.value = starter.id
-            refreshWorkspaceData(starter)
-            _deviceBinaries.value = withContext(Dispatchers.IO) { CommandRunner.detectDeviceBinaries() }
-            checkConnectivity()
+        }
+        viewModelScope.launch {
+            try {
+                // Mark any sessions left RUNNING from previous process death as INTERRUPTED
+                val stuck = db.sessionDao().getActiveSessions()
+                stuck.forEach { s ->
+                    if (s.status == SessionStatus.RUNNING.name) {
+                        db.sessionDao().updateStatus(s.id, SessionStatus.INTERRUPTED.name, System.currentTimeMillis())
+                    }
+                }
+                val starter = c.workspaceRepo.ensureStarterWorkspace()
+                _activeWorkspaceId.value = starter.id
+                refreshWorkspaceData(starter)
+                _deviceBinaries.value = withContext(Dispatchers.IO) { CommandRunner.detectDeviceBinaries() }
+                checkConnectivity()
+            } finally {
+                _isStartupReady.value = true
+            }
         }
         viewModelScope.launch {
             _activeSessionId.collect { sid ->
@@ -378,6 +546,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _grepResults.value = emptyList()
         _symbolResults.value = emptyList()
         _expandedDirs.value = emptySet()
+        _refactorScanReport.value = null
+        _lastRefactorSummary.value = null
         viewModelScope.launch {
             val refreshed = c.workspaceRepo.refreshGitFlag(ws)
             c.workspaceRepo.touchWorkspace(refreshed)
@@ -469,6 +639,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _gitState.value = GitUiState()
         }
+        rediscoverWorkspaceTestsLocked(ws, guard)
     }
 
     fun loadProjectInstructions() {
@@ -598,6 +769,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun previewWorkspaceReplace(query: String, regex: Boolean, caseSensitive: Boolean) {
+        val ws = activeWorkspace.value ?: return
+        if (query.isEmpty()) {
+            _workspaceReplacePreview.value = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            WorkspaceSearchReplaceEngine.previewReplaceCounts(
+                guard = guardFor(ws),
+                query = query,
+                isRegex = regex,
+                caseSensitive = caseSensitive
+            ).fold(
+                onSuccess = { _workspaceReplacePreview.value = it },
+                onFailure = { showBanner("Replace preview error: ${it.message}") }
+            )
+        }
+    }
+
+    fun previewWorkspaceReplaceDiffs(
+        query: String,
+        replacement: String,
+        regex: Boolean,
+        caseSensitive: Boolean,
+        wholeWord: Boolean,
+        pathFilterGlob: String
+    ) {
+        val ws = activeWorkspace.value ?: return
+        if (query.isEmpty()) {
+            _workspaceReplaceDiffReport.value = null
+            _workspaceReplacePreview.value = emptyList()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isGeneratingReplaceDiff.value = true
+            try {
+                val report = WorkspaceSearchReplaceEngine.previewReplaceDiffs(
+                    guard = guardFor(ws),
+                    query = query,
+                    replacement = replacement,
+                    isRegex = regex,
+                    caseSensitive = caseSensitive,
+                    wholeWord = wholeWord,
+                    pathFilterGlob = pathFilterGlob
+                )
+                _workspaceReplaceDiffReport.value = report
+                _workspaceReplacePreview.value = report.filePreviews.map {
+                    WorkspaceReplaceFileResult(it.relativePath, it.replacementsCount)
+                }
+            } finally {
+                _isGeneratingReplaceDiff.value = false
+            }
+        }
+    }
+
+    fun clearWorkspaceReplaceDiffReport() {
+        _workspaceReplaceDiffReport.value = null
+    }
+
+    fun replaceAcrossWorkspace(
+        query: String,
+        replacement: String,
+        regex: Boolean,
+        caseSensitive: Boolean,
+        wholeWord: Boolean = false,
+        pathFilterGlob: String = "",
+        includedPaths: Set<String>? = null
+    ) {
+        val ws = activeWorkspace.value ?: return
+        if (query.isEmpty()) {
+            showBanner("Enter a search query first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isSearchingWorkspace.value = true
+            try {
+                val targetSessionId = activeSession.value?.id ?: "workspace-replace-${ws.id}"
+                WorkspaceSearchReplaceEngine.replaceAcrossWorkspace(
+                    guard = guardFor(ws),
+                    query = query,
+                    replacement = replacement,
+                    isRegex = regex,
+                    caseSensitive = caseSensitive,
+                    workspaceId = ws.id,
+                    sessionId = targetSessionId,
+                    journalService = c.journalService,
+                    wholeWord = wholeWord,
+                    pathFilterGlob = pathFilterGlob,
+                    includedPaths = includedPaths
+                ).fold(
+                    onSuccess = { summary ->
+                        _workspaceReplacePreview.value = emptyList()
+                        _workspaceReplaceDiffReport.value = null
+                        val changedPaths = summary.fileResults.map { it.relativePath }.toSet()
+                        reloadOpenTabsForPaths(ws, changedPaths)
+                        refreshWorkspaceData(ws)
+                        searchWorkspaceGrep(query, regex, caseSensitive)
+                        showBanner(
+                            if (summary.filesModified == 0) "No matches replaced."
+                            else "Replaced ${summary.totalReplacements} occurrence(s) across ${summary.filesModified} file(s) (recorded in Journal)."
+                        )
+                        if (changedPaths.isNotEmpty()) {
+                            triggerAutoTestsOnFileModification(changedPaths.toList())
+                        }
+                    },
+                    onFailure = { showBanner("Workspace replace failed: ${it.message}") }
+                )
+            } finally {
+                _isSearchingWorkspace.value = false
+            }
+        }
+    }
+
     private fun buildFileTree(guard: PathGuard, expanded: Set<String>): List<FileNode> {
         val result = mutableListOf<FileNode>()
         fun walk(dir: File, depth: Int) {
@@ -720,6 +1004,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         FileEncodingUtils.readPage(file, startLine, startLine + 400).first
                     }
                     if (meta.sha256.isNotBlank()) readFileHashes[relativePath] = meta.sha256
+                    val markers = if (ws.isGitRepo || c.gitManager.isRepository(File(ws.rootPath))) {
+                        c.gitManager.lineDiffMarkers(File(ws.rootPath), relativePath)
+                    } else emptyMap()
+                    val blameMap = if (ws.isGitRepo || c.gitManager.isRepository(File(ws.rootPath))) {
+                        EnterpriseGitExtras.computeBlame(File(ws.rootPath), relativePath, maxLines = 400)
+                            .associateBy { it.lineNumber }
+                    } else emptyMap()
                     upsertOpenTab(
                         OpenFileState(
                             relativePath = relativePath,
@@ -728,12 +1019,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             metadata = meta,
                             hexPreview = null,
                             totalLines = meta.lineCount,
-                            pageStart = startLine
+                            pageStart = startLine,
+                            diffMarkers = markers,
+                            blameLines = blameMap
                         )
                     )
+                    scheduleRealtimeAiLint(relativePath, content, immediate = true)
                 }
             }.onFailure { showBanner("Cannot open file: ${it.message}") }
         }
+    }
+
+    fun formatOpenFile() {
+        val cur = _openFile.value ?: return
+        if (cur.hexPreview != null) return
+        val res = CodeFormatter.format(cur.relativePath, cur.content)
+        if (!res.formatted) {
+            showBanner(res.message)
+            return
+        }
+        if (res.content == cur.content) {
+            showBanner("${cur.relativePath} is already cleanly formatted.")
+            return
+        }
+        updateEditorContent(res.content)
+        showBanner(res.message)
     }
 
     fun closeOpenFile() {
@@ -752,6 +1062,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 redoStack = emptyList()
             )
         )
+        scheduleRealtimeAiLint(cur.relativePath, newContent, immediate = false)
     }
 
     fun editorUndo() {
@@ -798,9 +1109,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else normalized
                 com.example.core.storage.AtomicFileWriter.writeAtomic(file, toWrite)
                 val meta = FileEncodingUtils.metadataOf(file, cur.relativePath, guard.isProtected(cur.relativePath))
-                upsertOpenTab(cur.copy(originalContent = cur.content, isDirty = false, metadata = meta))
+                val markers = if (ws.isGitRepo || c.gitManager.isRepository(File(ws.rootPath))) {
+                    c.gitManager.lineDiffMarkers(File(ws.rootPath), cur.relativePath)
+                } else emptyMap()
+                upsertOpenTab(cur.copy(originalContent = cur.content, isDirty = false, metadata = meta, diffMarkers = markers))
                 showBanner("Saved ${cur.relativePath}")
                 refreshWorkspaceData(ws)
+                triggerAutoTestsOnFileModification(listOf(cur.relativePath))
             }.onFailure { showBanner("Save failed: ${it.message}") }
         }
     }
@@ -819,6 +1134,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _openTabs.value = _openTabs.value.map { if (it.relativePath == relativePath) updated else it }
         }
+        scheduleRealtimeAiLint(relativePath, newContent, immediate = false)
     }
 
     fun undoTab(relativePath: String) {
@@ -878,6 +1194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showBanner("Saved ${target.relativePath}")
                 refreshWorkspaceData(ws)
+                triggerAutoTestsOnFileModification(listOf(target.relativePath))
             }.onFailure { showBanner("Save failed: ${it.message}") }
         }
     }
@@ -916,6 +1233,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 openFile(relativePath)
                 showBanner("Created $relativePath from ${template.label}")
             }.onFailure { showBanner("Template create failed: ${it.message}") }
+        }
+    }
+
+    suspend fun readWorkspaceFileText(relativePath: String): String? {
+        val ws = activeWorkspace.value ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                val file = guard.resolve(relativePath, allowRoot = false)
+                if (file.isFile && file.length() <= 160_000L) {
+                    FileEncodingUtils.decode(file.readBytes()).text
+                } else null
+            }.getOrNull()
+        }
+    }
+
+    fun stageGeneratedFileChange(relativePath: String, content: String, rationale: String) {
+        val ws = activeWorkspace.value ?: run {
+            showBanner("Open or create a workspace first to stage files.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                if (guard.isProtected(relativePath)) {
+                    showBanner("Cannot modify protected path: $relativePath")
+                    return@launch
+                }
+                val file = guard.resolve(relativePath, allowRoot = false)
+                val existing = if (file.exists() && file.isFile) FileEncodingUtils.decode(file.readBytes()).text else null
+                val originalHash = if (existing != null) FileEncodingUtils.metadataOf(file, relativePath, false).sha256 else null
+                val (diffText, hunks) = DiffEngine.generateUnifiedDiff(relativePath, existing.orEmpty(), content)
+                val sid = activeSession.value?.id ?: "manual-test-gen"
+                val change = ProposedChange(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    workspaceId = ws.id,
+                    toolCallId = "ai_unit_test_generator",
+                    changeType = if (existing == null) ChangeType.CREATE_FILE else ChangeType.MODIFY_FILE,
+                    relativePath = relativePath,
+                    originalContent = existing,
+                    proposedContent = content,
+                    originalHash = originalHash,
+                    unifiedDiff = diffText.ifBlank { "--- /dev/null\n+++ b/$relativePath\n@@ -0,0 +1,${content.lines().size} @@" },
+                    hunks = hunks,
+                    status = ProposedChangeStatus.PENDING,
+                    description = rationale.ifBlank { "AI generated unit tests: $relativePath" }
+                )
+                with(EntityMappers) {
+                    db.proposedChangeDao().upsert(change.toEntity())
+                }
+                showBanner("Staged $relativePath in Review")
+            }.onFailure { showBanner("Stage failed: ${it.message}") }
+        }
+    }
+
+    fun createAndOpenGeneratedFile(relativePath: String, content: String) {
+        val ws = activeWorkspace.value ?: run {
+            showBanner("Open or create a workspace first to save files.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                if (guard.isProtected(relativePath)) {
+                    showBanner("Cannot create protected path: $relativePath")
+                    return@launch
+                }
+                val file = guard.resolve(relativePath, allowRoot = false)
+                val existing = if (file.exists() && file.isFile) FileEncodingUtils.decode(file.readBytes()).text else null
+                val originalHash = if (existing != null) FileEncodingUtils.metadataOf(file, relativePath, false).sha256 else null
+                val (diffText, hunks) = DiffEngine.generateUnifiedDiff(relativePath, existing.orEmpty(), content)
+                val sid = activeSession.value?.id ?: "manual-test-gen"
+                val change = ProposedChange(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sid,
+                    workspaceId = ws.id,
+                    toolCallId = "ai_unit_test_generator",
+                    changeType = if (existing == null) ChangeType.CREATE_FILE else ChangeType.MODIFY_FILE,
+                    relativePath = relativePath,
+                    originalContent = existing,
+                    proposedContent = content,
+                    originalHash = originalHash,
+                    unifiedDiff = diffText,
+                    hunks = hunks,
+                    status = ProposedChangeStatus.APPLIED,
+                    description = "AI Unit Test Suite: $relativePath"
+                )
+                c.journalService.applyChange(guard, change, content)
+                refreshWorkspaceData(ws)
+                openFile(relativePath)
+                showBanner("Created & opened $relativePath")
+            }.onFailure { showBanner("Create test file failed: ${it.message}") }
         }
     }
 
@@ -1007,6 +1417,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val branches = c.gitManager.listBranches(dir)
             val stashes = c.gitManager.stashList(dir)
             val tags = c.gitManager.listTags(dir)
+            val remoteUrl = c.gitManager.getOriginRemoteUrl(dir)
+            val (ahead, behind) = c.gitManager.aheadBehindCounts(dir)
+            val isMerging = c.gitManager.isMergingState(dir)
+            val (gitUser, _) = c.secretVault.getGitCredentials(target.id)
+            val hasToken = c.secretVault.hasGitToken(target.id)
+            val fingerprint = c.secretVault.getGitTokenFingerprint(target.id)
+            val conflicts = EnterpriseGitExtras.scanWorkspaceConflicts(dir)
             val prev = _gitState.value
             _gitState.value = prev.copy(
                 status = st.getOrNull(),
@@ -1014,16 +1431,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 branches = branches.getOrDefault(emptyList()),
                 stashes = stashes.getOrDefault(emptyList()),
                 tags = tags.getOrDefault(emptyList()),
+                remoteUrl = remoteUrl,
+                gitUsername = gitUser,
+                hasGitToken = hasToken,
+                tokenFingerprint = fingerprint,
+                aheadCount = ahead,
+                behindCount = behind,
+                isMergingState = isMerging,
+                pendingConflictPrompt = if (conflicts.isEmpty()) false else prev.pendingConflictPrompt,
+                mergeConflicts = conflicts,
                 error = st.exceptionOrNull()?.message
             )
+            // Refresh diff gutter markers on currently open file if any
+            _openFile.value?.let { cur ->
+                val updatedMarkers = c.gitManager.lineDiffMarkers(dir, cur.relativePath)
+                if (updatedMarkers != cur.diffMarkers) {
+                    upsertOpenTab(cur.copy(diffMarkers = updatedMarkers))
+                }
+            }
         }
     }
 
     fun gitStage(paths: List<String>) {
         val ws = activeWorkspace.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            c.gitManager.add(File(ws.rootPath), paths).fold(
-                onSuccess = { refreshGitState(ws); showBanner(it) },
+            val dir = File(ws.rootPath)
+            c.gitManager.add(dir, paths).fold(
+                onSuccess = { msg ->
+                    val freshStatus = c.gitManager.status(dir).getOrNull()
+                    if (freshStatus != null) {
+                        _gitState.value = _gitState.value.copy(status = freshStatus)
+                    }
+                    refreshGitState(ws)
+                    showBanner(msg)
+                    if (_gitState.value.autoAuditOnStage &&
+                        freshStatus?.staged.orEmpty().isNotEmpty() &&
+                        providers.value.isNotEmpty()
+                    ) {
+                        runStagedGitAudit(_gitState.value.selectedAuditProviderId)
+                    }
+                },
                 onFailure = { showBanner("Stage failed: ${it.message}") }
             )
         }
@@ -1070,6 +1517,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = {
                     _gitState.value = _gitState.value.copy(aiCommitDraft = "")
                     refreshGitState(ws)
+                    emitHaptic(AppHapticTrigger.GIT_COMMIT_SUCCESS)
                     showBanner(it)
                 },
                 onFailure = { showBanner("Commit failed: ${it.message}") }
@@ -1114,11 +1562,356 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun gitMergeBranch(name: String) {
         val ws = activeWorkspace.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            c.gitManager.mergeBranch(File(ws.rootPath), name).fold(
-                onSuccess = { refreshWorkspaceData(ws); showBanner(it) },
+            c.gitManager.mergeBranchDetailed(File(ws.rootPath), name).fold(
+                onSuccess = { res ->
+                    _gitState.value = _gitState.value.copy(
+                        lastSyncSummary = res.summary,
+                        pendingConflictPrompt = res.conflicts.isNotEmpty()
+                    )
+                    refreshWorkspaceData(ws)
+                    showBanner(res.summary)
+                },
                 onFailure = { showBanner("Merge failed: ${it.message}") }
             )
         }
+    }
+
+    fun gitCreateBranchAtCommit(name: String, commitSha: String) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            c.gitManager.checkoutBranchFromCommit(File(ws.rootPath), name, commitSha).fold(
+                onSuccess = { msg ->
+                    refreshWorkspaceData(ws)
+                    showBanner(msg)
+                },
+                onFailure = { e -> showBanner("Branch creation failed: ${e.message}") }
+            )
+        }
+    }
+
+    fun gitCherryPickCommit(commitSha: String) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(ws.rootPath)
+            EnterpriseGitExtras.cherryPickCommit(dir, commitSha).fold(
+                onSuccess = { msg ->
+                    val conflicts = EnterpriseGitExtras.scanWorkspaceConflicts(dir)
+                    _gitState.value = _gitState.value.copy(
+                        lastSyncSummary = msg,
+                        pendingConflictPrompt = conflicts.isNotEmpty()
+                    )
+                    refreshWorkspaceData(ws)
+                    showBanner(msg)
+                },
+                onFailure = { e -> showBanner("Cherry-pick failed: ${e.message}") }
+            )
+        }
+    }
+
+    fun setWorkspaceRemoteGitEnabled(enabled: Boolean) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = c.workspaceRepo.setRemoteGitEnabled(ws, enabled)
+            refreshGitState(updated)
+            showBanner(if (enabled) "Enabled GitHub remote sync for '${ws.name}'." else "Disabled remote sync for '${ws.name}'.")
+        }
+    }
+
+    fun saveGitRemoteConfig(httpsUrl: String, username: String, pat: String) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (httpsUrl.isNotBlank()) {
+                    c.gitManager.setOriginRemoteUrl(File(ws.rootPath), httpsUrl).getOrThrow()
+                }
+                c.secretVault.setGitCredentials(ws.id, username, pat)
+                refreshGitState(ws)
+                showBanner("Saved HTTPS remote & encrypted Keystore credentials.")
+            }.onFailure { showBanner("Remote config error: ${it.message}") }
+        }
+    }
+
+    fun clearGitRemoteToken() {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            c.secretVault.clearGitCredentials(ws.id)
+            refreshGitState(ws)
+            showBanner("Cleared stored Git PAT for '${ws.name}'.")
+        }
+    }
+
+    fun gitFetchRemote() {
+        val ws = activeWorkspace.value ?: return
+        if (!ws.remoteGitEnabled) {
+            showBanner("Enable remote GitHub access for this repository first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _gitState.value = _gitState.value.copy(isSyncingRemote = true)
+            try {
+                val (user, pat) = c.secretVault.getGitCredentials(ws.id)
+                c.gitManager.fetchRemote(File(ws.rootPath), user, pat).fold(
+                    onSuccess = { msg ->
+                        _gitState.value = _gitState.value.copy(lastSyncSummary = msg)
+                        refreshGitState(ws)
+                        showBanner(msg)
+                    },
+                    onFailure = { showBanner("Fetch failed: ${it.message}") }
+                )
+            } finally {
+                _gitState.value = _gitState.value.copy(isSyncingRemote = false)
+            }
+        }
+    }
+
+    fun gitPullAndAutoMerge() {
+        val ws = activeWorkspace.value ?: return
+        if (!ws.remoteGitEnabled) {
+            showBanner("Enable remote GitHub access for this repository first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _gitState.value = _gitState.value.copy(isSyncingRemote = true)
+            try {
+                val (user, pat) = c.secretVault.getGitCredentials(ws.id)
+                c.gitManager.pullAndAutoMerge(File(ws.rootPath), user, pat).fold(
+                    onSuccess = { res ->
+                        _gitState.value = _gitState.value.copy(
+                            lastSyncSummary = res.summary,
+                            pendingConflictPrompt = res.conflicts.isNotEmpty()
+                        )
+                        refreshWorkspaceData(ws)
+                        showBanner(res.summary)
+                    },
+                    onFailure = { showBanner("Pull & merge failed: ${it.message}") }
+                )
+            } finally {
+                _gitState.value = _gitState.value.copy(isSyncingRemote = false)
+            }
+        }
+    }
+
+    fun gitPushRemote() {
+        val ws = activeWorkspace.value ?: return
+        if (!ws.remoteGitEnabled) {
+            showBanner("Enable remote GitHub access for this repository first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _gitState.value = _gitState.value.copy(isSyncingRemote = true)
+            try {
+                val (user, pat) = c.secretVault.getGitCredentials(ws.id)
+                c.gitManager.pushRemote(File(ws.rootPath), user, pat).fold(
+                    onSuccess = { res ->
+                        _gitState.value = _gitState.value.copy(lastSyncSummary = res.summary)
+                        refreshGitState(ws)
+                        showBanner(res.summary)
+                    },
+                    onFailure = { showBanner("Push failed: ${it.message}") }
+                )
+            } finally {
+                _gitState.value = _gitState.value.copy(isSyncingRemote = false)
+            }
+        }
+    }
+
+    fun gitSyncNow() {
+        val ws = activeWorkspace.value ?: return
+        if (!ws.remoteGitEnabled) {
+            showBanner("Enable remote GitHub access for this repository first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _gitState.value = _gitState.value.copy(isSyncingRemote = true)
+            try {
+                val dir = File(ws.rootPath)
+                val (user, pat) = c.secretVault.getGitCredentials(ws.id)
+                val pullRes = c.gitManager.pullAndAutoMerge(dir, user, pat).getOrElse {
+                    showBanner("Sync pull failed: ${it.message}")
+                    return@launch
+                }
+                if (pullRes.conflicts.isNotEmpty()) {
+                    _gitState.value = _gitState.value.copy(
+                        lastSyncSummary = "${pullRes.summary} • Resolve conflicts before pushing.",
+                        pendingConflictPrompt = true
+                    )
+                    refreshWorkspaceData(ws)
+                    showBanner("Sync paused: ${pullRes.conflicts.size} conflicted file(s) need resolution.")
+                    return@launch
+                }
+                val (aheadAfterPull, _) = c.gitManager.aheadBehindCounts(dir)
+                if (aheadAfterPull > 0) {
+                    c.gitManager.pushRemote(dir, user, pat).fold(
+                        onSuccess = { pushRes ->
+                            val combined = "${pullRes.summary}\n${pushRes.summary}"
+                            _gitState.value = _gitState.value.copy(lastSyncSummary = combined)
+                            refreshWorkspaceData(ws)
+                            showBanner("Sync complete (pulled & pushed).")
+                        },
+                        onFailure = { e ->
+                            _gitState.value = _gitState.value.copy(lastSyncSummary = pullRes.summary)
+                            refreshWorkspaceData(ws)
+                            showBanner("Pulled cleanly, but push failed: ${e.message}")
+                        }
+                    )
+                } else {
+                    _gitState.value = _gitState.value.copy(lastSyncSummary = "${pullRes.summary} • Already pushed.")
+                    refreshWorkspaceData(ws)
+                    showBanner("Repository synchronized with GitHub.")
+                }
+            } finally {
+                _gitState.value = _gitState.value.copy(isSyncingRemote = false)
+            }
+        }
+    }
+
+    fun openConflictResolutionPrompt() {
+        _gitState.value = _gitState.value.copy(pendingConflictPrompt = true)
+    }
+
+    fun dismissConflictResolutionPrompt() {
+        _gitState.value = _gitState.value.copy(pendingConflictPrompt = false)
+    }
+
+    fun commitMergeResolution(customMessage: String? = null) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(ws.rootPath)
+            val remaining = EnterpriseGitExtras.scanWorkspaceConflicts(dir)
+            if (remaining.isNotEmpty()) {
+                _gitState.value = _gitState.value.copy(pendingConflictPrompt = true)
+                showBanner("${remaining.size} conflict block(s) still remain before merge commit.")
+                return@launch
+            }
+            val branch = _gitState.value.status?.branch ?: "HEAD"
+            val msg = customMessage?.takeIf { it.isNotBlank() } ?: "Merge remote/branch updates into $branch"
+            c.gitManager.commit(dir, msg).fold(
+                onSuccess = { out ->
+                    _gitState.value = _gitState.value.copy(pendingConflictPrompt = false, isMergingState = false)
+                    refreshGitState(ws)
+                    emitHaptic(AppHapticTrigger.GIT_COMMIT_SUCCESS)
+                    showBanner(out)
+                },
+                onFailure = { showBanner("Merge commit failed: ${it.message}") }
+            )
+        }
+    }
+
+    fun resolveGitConflict(
+        relativePath: String,
+        blockIndex: Int,
+        resolution: EnterpriseGitExtras.ConflictResolution,
+        stageAfterIfClean: Boolean = true
+    ) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                val file = guard.resolve(relativePath, allowRoot = false)
+                val updated = EnterpriseGitExtras.resolveMergeConflictBlock(file.readText(Charsets.UTF_8), blockIndex, resolution)
+                com.example.core.storage.AtomicFileWriter.writeAtomic(file, updated)
+                val remainingInFile = EnterpriseGitExtras.extractMergeConflicts(updated, relativePath)
+                if (stageAfterIfClean && remainingInFile.isEmpty()) {
+                    c.gitManager.add(File(ws.rootPath), listOf(relativePath))
+                }
+                refreshWorkspaceData(ws)
+                showBanner(
+                    if (remainingInFile.isEmpty()) "Resolved & staged $relativePath"
+                    else "Resolved block #${blockIndex + 1} in $relativePath (${remainingInFile.size} left)"
+                )
+            }.onFailure { showBanner("Conflict resolution failed: ${it.message}") }
+        }
+    }
+
+    fun resolveGitConflictCustom(
+        relativePath: String,
+        blockIndex: Int,
+        customText: String,
+        stageAfterIfClean: Boolean = true
+    ) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val guard = guardFor(ws)
+                val file = guard.resolve(relativePath, allowRoot = false)
+                val updated = EnterpriseGitExtras.resolveMergeConflictCustom(
+                    file.readText(Charsets.UTF_8),
+                    blockIndex,
+                    customText
+                )
+                com.example.core.storage.AtomicFileWriter.writeAtomic(file, updated)
+                val remainingInFile = EnterpriseGitExtras.extractMergeConflicts(updated, relativePath)
+                if (stageAfterIfClean && remainingInFile.isEmpty()) {
+                    c.gitManager.add(File(ws.rootPath), listOf(relativePath))
+                }
+                refreshWorkspaceData(ws)
+                showBanner(
+                    if (remainingInFile.isEmpty()) "Applied custom merge & staged $relativePath"
+                    else "Applied custom merge in $relativePath (${remainingInFile.size} left)"
+                )
+            }.onFailure { showBanner("Custom conflict merge failed: ${it.message}") }
+        }
+    }
+
+    fun setSelectedAuditProvider(providerId: String?) {
+        _gitState.value = _gitState.value.copy(selectedAuditProviderId = providerId)
+    }
+
+    fun setAutoAuditOnStage(enabled: Boolean) {
+        _gitState.value = _gitState.value.copy(autoAuditOnStage = enabled)
+    }
+
+    fun runStagedGitAudit(providerId: String? = _gitState.value.selectedAuditProviderId) {
+        val ws = activeWorkspace.value ?: return
+        val prov = providerId?.let { id -> providers.value.find { it.id == id } }
+            ?: providers.value.firstOrNull { it.isDefault }
+            ?: providers.value.firstOrNull()
+        if (prov == null) {
+            showBanner("Add an LLM provider first to audit staged changes.")
+            return
+        }
+        viewModelScope.launch {
+            _gitState.value = _gitState.value.copy(isAuditingStaged = true)
+            try {
+                val dir = File(ws.rootPath)
+                val stagedFiles = _gitState.value.status?.staged.orEmpty().ifEmpty {
+                    withContext(Dispatchers.IO) { c.gitManager.status(dir).getOrNull()?.staged.orEmpty() }
+                }
+                if (stagedFiles.isEmpty()) {
+                    showBanner("Stage at least one file before running the Security & Code Audit.")
+                    return@launch
+                }
+                val diffResult = withContext(Dispatchers.IO) { c.gitManager.stagedDiff(dir) }
+                val diffText = diffResult.getOrElse {
+                    showBanner("Failed to read staged diff: ${it.message}")
+                    return@launch
+                }
+                val (_, apiKey) = withContext(Dispatchers.IO) {
+                    c.secretVault.resolveActiveApiKey(prov.id, advanceRotation = false)
+                }
+                StagedGitReviewEngine.reviewStagedDiff(
+                    router = c.providerRouter,
+                    provider = prov,
+                    apiKey = apiKey,
+                    stagedFiles = stagedFiles,
+                    stagedDiff = diffText
+                ).fold(
+                    onSuccess = { report ->
+                        _gitState.value = _gitState.value.copy(stagedAuditReport = report)
+                        showBanner("Staged Audit (${report.verdict}): ${report.findings.size} finding(s).")
+                    },
+                    onFailure = { e ->
+                        showBanner("Staged AI audit failed: ${e.message}")
+                    }
+                )
+            } finally {
+                _gitState.value = _gitState.value.copy(isAuditingStaged = false)
+            }
+        }
+    }
+
+    fun clearStagedGitAudit() {
+        _gitState.value = _gitState.value.copy(stagedAuditReport = null)
     }
 
     fun gitStashCreate(message: String = "Anvil stash") {
@@ -1266,10 +2059,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val creds = c.secretVault.listCredentials(knownProviderIds = providerIds)
         val policies = c.secretVault.getRotationPolicies(providerIds)
         val audit = c.secretVault.listAuditLog(40)
+        val (ksOk, ksMsg) = c.secretVault.verifyKeystoreIntegrity()
         _vaultState.value = _vaultState.value.copy(
             credentials = creds,
             policies = policies,
-            auditLog = audit
+            auditLog = audit,
+            keystoreVerified = ksOk,
+            keystoreStatus = ksMsg
         )
     }
 
@@ -1352,6 +2148,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 refreshVaultStateLocked()
             }
+            showBanner(
+                if (result.success) "${provider.displayName}: ${result.latencyMs}ms OK"
+                else "${provider.displayName} ping failed: ${result.message}"
+            )
         }
     }
 
@@ -1389,6 +2189,165 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateVaultSlotSecret(providerId: String, keyId: String, newSecret: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val ok = c.secretVault.updateCredentialSecret(providerId, keyId, newSecret)
+                refreshVaultStateLocked()
+                showBanner(if (ok) "Updated encrypted credential in Vault." else "Credential slot not found.")
+            }.onFailure { showBanner(it.message ?: "Update credential failed.") }
+        }
+    }
+
+    fun clearDraftVaultValidation() {
+        _vaultState.value = _vaultState.value.copy(draftValidation = null, isValidatingDraft = false)
+    }
+
+    fun validateDraftVaultCredential(provider: ProviderProfile, rawSecret: String) {
+        viewModelScope.launch {
+            _vaultState.value = _vaultState.value.copy(isValidatingDraft = true, draftValidation = null)
+            try {
+                val result = runEndpointValidation(provider, keyId = null, rawSecret = rawSecret.trim())
+                _vaultState.value = _vaultState.value.copy(draftValidation = result)
+            } finally {
+                _vaultState.value = _vaultState.value.copy(isValidatingDraft = false)
+            }
+        }
+    }
+
+    fun validateVaultSlotEndpoint(provider: ProviderProfile, keyId: String) {
+        viewModelScope.launch {
+            _vaultState.value = _vaultState.value.copy(
+                validatingKeyIds = _vaultState.value.validatingKeyIds + keyId
+            )
+            try {
+                val secret = withContext(Dispatchers.IO) { c.secretVault.getSecretBySlotId(keyId) }
+                val res = runEndpointValidation(provider, keyId = keyId, rawSecret = secret)
+                withContext(Dispatchers.IO) {
+                    c.secretVault.recordHealthPing(
+                        providerId = provider.id,
+                        keyId = keyId,
+                        success = res.overallPassed,
+                        latencyMs = res.latencyMs,
+                        httpStatus = res.httpStatus,
+                        errorMessage = if (res.overallPassed) null else res.summary
+                    )
+                    refreshVaultStateLocked()
+                }
+                _vaultState.value = _vaultState.value.copy(
+                    endpointValidations = _vaultState.value.endpointValidations + (keyId to res)
+                )
+                showBanner("${provider.displayName}: ${res.summary}")
+            } finally {
+                _vaultState.value = _vaultState.value.copy(
+                    validatingKeyIds = _vaultState.value.validatingKeyIds - keyId
+                )
+            }
+        }
+    }
+
+    fun validateAllVaultEndpoints() {
+        viewModelScope.launch {
+            _vaultState.value = _vaultState.value.copy(isPingingAll = true)
+            try {
+                val allProviders = providers.value.associateBy { it.id }
+                val creds = withContext(Dispatchers.IO) {
+                    c.secretVault.listCredentials(knownProviderIds = allProviders.keys.toList())
+                        .filter { it.status != com.example.core.storage.KeySlotStatus.REVOKED }
+                }
+                val newResults = _vaultState.value.endpointValidations.toMutableMap()
+                var passed = 0
+                for (cred in creds) {
+                    val prov = allProviders[cred.providerId] ?: continue
+                    val secret = withContext(Dispatchers.IO) { c.secretVault.getSecretBySlotId(cred.id) }
+                    val res = runEndpointValidation(prov, keyId = cred.id, rawSecret = secret)
+                    newResults[cred.id] = res
+                    if (res.overallPassed) passed++
+                    withContext(Dispatchers.IO) {
+                        c.secretVault.recordHealthPing(
+                            providerId = prov.id,
+                            keyId = cred.id,
+                            success = res.overallPassed,
+                            latencyMs = res.latencyMs,
+                            httpStatus = res.httpStatus,
+                            errorMessage = if (res.overallPassed) null else res.summary
+                        )
+                    }
+                }
+                withContext(Dispatchers.IO) { refreshVaultStateLocked() }
+                _vaultState.value = _vaultState.value.copy(endpointValidations = newResults)
+                showBanner("Multi-provider endpoint validation: $passed/${creds.size} passed.")
+            } finally {
+                _vaultState.value = _vaultState.value.copy(isPingingAll = false)
+            }
+        }
+    }
+
+    private suspend fun runEndpointValidation(
+        provider: ProviderProfile,
+        keyId: String?,
+        rawSecret: String
+    ): VaultEndpointValidationResult = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
+        val adapter = c.providerRouter.adapterFor(provider)
+        val endpointUrl = runCatching { provider.resolveEndpointUrl(streaming = provider.streamingEnabled) }
+            .getOrDefault(provider.baseUrl)
+        val urlRes = runCatching {
+            c.httpClientFactory.validateUrlSecurity(endpointUrl, provider)
+        }
+        if (urlRes.isFailure) {
+            val msg = urlRes.exceptionOrNull()?.message ?: "URL or TLS validation failed"
+            return@withContext VaultEndpointValidationResult(
+                providerId = provider.id,
+                keyId = keyId,
+                providerName = provider.displayName,
+                apiStyleLabel = provider.apiStyle.displayName,
+                endpointUrl = endpointUrl,
+                urlTlsOk = false,
+                modelsOk = false,
+                modelsCount = 0,
+                pingOk = false,
+                httpStatus = null,
+                latencyMs = System.currentTimeMillis() - t0,
+                summary = VaultLogic.redactSecret(msg, rawSecret),
+                redactedDetails = VaultLogic.redactSecret(msg, rawSecret)
+            )
+        }
+        val modelsRes = adapter.fetchModels(provider, rawSecret)
+        val modelsOk = modelsRes.error == null
+        val pingRes = adapter.testConnection(provider, rawSecret)
+        val details = buildString {
+            appendLine("Endpoint: $endpointUrl")
+            appendLine("Style: ${provider.apiStyle.displayName} • Auth: ${provider.authScheme.displayName}")
+            appendLine("URL/TLS: OK")
+            appendLine(if (modelsOk) "Models: OK (${modelsRes.models.size} returned)" else "Models: ${modelsRes.error?.summary ?: "Skipped"}")
+            appendLine("Ping: HTTP ${pingRes.httpStatus ?: "—"} (${pingRes.latencyMs}ms) — ${pingRes.message}")
+            if (pingRes.rawBodyRedacted.isNotBlank()) {
+                appendLine(pingRes.rawBodyRedacted.take(400))
+            }
+        }.trim()
+        VaultEndpointValidationResult(
+            providerId = provider.id,
+            keyId = keyId,
+            providerName = provider.displayName,
+            apiStyleLabel = provider.apiStyle.displayName,
+            endpointUrl = endpointUrl,
+            urlTlsOk = true,
+            modelsOk = modelsOk,
+            modelsCount = modelsRes.models.size,
+            pingOk = pingRes.success,
+            httpStatus = pingRes.httpStatus,
+            latencyMs = pingRes.latencyMs.coerceAtLeast(System.currentTimeMillis() - t0),
+            summary = if (pingRes.success) {
+                "Verified HTTP ${pingRes.httpStatus ?: 200} • ${pingRes.latencyMs}ms" +
+                    if (modelsOk) " • ${modelsRes.models.size} models" else ""
+            } else {
+                VaultLogic.redactSecret(pingRes.message, rawSecret)
+            },
+            redactedDetails = VaultLogic.redactSecret(details, rawSecret)
+        )
+    }
+
     fun runOfflineAdapterSelfTest() {
         viewModelScope.launch {
             _isRunningDiagnostics.value = true
@@ -1406,11 +2365,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Multi-Provider Arena, Council, AI Diff Review ---
 
-    fun runArenaCompare(providerIds: List<String>, prompt: String) {
+    fun runArenaCompare(
+        providerIds: List<String>,
+        prompt: String,
+        bypassBudgetCheck: Boolean = false
+    ) {
         val selected = providers.value.filter { it.id in providerIds }.ifEmpty { providers.value.take(2) }
         if (selected.isEmpty() || prompt.isBlank()) {
             showBanner("Select at least one provider and enter a prompt.")
             return
+        }
+        val trimmedPrompt = prompt.trim()
+        val s = settings.value
+        if (!bypassBudgetCheck) {
+            val assess = BudgetThresholdEvaluator.evaluatePreflight(
+                config = s.budgetConfig,
+                runKind = BudgetRunKind.ARENA,
+                promptText = trimmedPrompt,
+                primaryProvider = selected.first(),
+                allProviders = providers.value,
+                customRates = s.pricingRates,
+                limits = s.defaultLimits,
+                sessionsHistory = sessions.value,
+                arenaProviders = selected
+            )
+            if (assess.shouldConfirmBeforeRun) {
+                triggerBudgetGate(
+                    PendingBudgetPrompt(
+                        runKind = BudgetRunKind.ARENA,
+                        promptText = trimmedPrompt,
+                        primaryProvider = selected.first(),
+                        arenaProviderIds = selected.map { it.id },
+                        assessment = assess
+                    )
+                )
+                return
+            }
         }
         val ws = activeWorkspace.value
         val sysContext = buildString {
@@ -1423,7 +2413,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isRunningArena.value = true
             try {
-                _arenaResults.value = c.orchestrator.runArenaCompare(selected, prompt.trim(), sysContext)
+                _arenaResults.value = c.orchestrator.runArenaCompare(selected, trimmedPrompt, sysContext)
             } finally {
                 _isRunningArena.value = false
             }
@@ -1450,7 +2440,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runCouncilTask(architectId: String, coderId: String, goal: String) {
+    fun runCouncilTask(
+        architectId: String,
+        coderId: String,
+        goal: String,
+        bypassBudgetCheck: Boolean = false
+    ) {
         val trimmed = goal.trim()
         if (trimmed.isEmpty()) return
         val ws = activeWorkspace.value ?: run {
@@ -1463,7 +2458,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Add at least one provider before running Council mode.")
             return
         }
-        val currentSession = activeSession.value ?: startNewSession("Council: ${trimmed.take(36)}") ?: return
+        val currentSession = activeSession.value
+        val s = settings.value
+        if (!bypassBudgetCheck) {
+            val activeVault = activeVaultCredFor(coder.id)
+            val assess = BudgetThresholdEvaluator.evaluatePreflight(
+                config = s.budgetConfig,
+                runKind = BudgetRunKind.COUNCIL,
+                promptText = trimmed,
+                primaryProvider = coder,
+                allProviders = providers.value,
+                customRates = s.pricingRates,
+                limits = currentSession?.limits ?: s.defaultLimits,
+                session = currentSession,
+                existingHistory = if (currentSession != null) _activeMessages.value else emptyList(),
+                sessionsHistory = sessions.value,
+                activeVaultCredential = activeVault,
+                secondaryProvider = architect
+            )
+            if (assess.shouldConfirmBeforeRun) {
+                triggerBudgetGate(
+                    PendingBudgetPrompt(
+                        runKind = BudgetRunKind.COUNCIL,
+                        promptText = trimmed,
+                        primaryProvider = coder,
+                        architectId = architect.id,
+                        coderId = coder.id,
+                        existingSessionId = currentSession?.id,
+                        createNewSession = currentSession == null,
+                        assessment = assess
+                    )
+                )
+                return
+            }
+        }
+        val resolvedSession = currentSession ?: startNewSession("Council: ${trimmed.take(36)}") ?: return
         viewModelScope.launch {
             val overview = withContext(Dispatchers.IO) {
                 _fileTree.value.take(60).joinToString("\n") { (if (it.isDirectory) "dir  " else "file ") + it.relativePath }
@@ -1471,7 +2500,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val rules = withContext(Dispatchers.IO) { c.workspaceRepo.loadProjectInstructions(ws) }
             val userMsg = AgentMessage(
                 id = UUID.randomUUID().toString(),
-                sessionId = currentSession.id,
+                sessionId = resolvedSession.id,
                 role = MessageRole.USER,
                 text = "[Council Mode]\nArchitect: ${architect.displayName}\nCoder: ${coder.displayName}\n\nGoal: $trimmed"
             )
@@ -1482,7 +2511,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { (planText, _) ->
                     val archMsg = AgentMessage(
                         id = UUID.randomUUID().toString(),
-                        sessionId = currentSession.id,
+                        sessionId = resolvedSession.id,
                         role = MessageRole.ASSISTANT,
                         text = "### Architect Plan (${architect.displayName})\n\n$planText"
                     )
@@ -1491,16 +2520,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             db.messageDao().upsert(archMsg.toEntity())
                             val handoff = AgentMessage(
                                 id = UUID.randomUUID().toString(),
-                                sessionId = currentSession.id,
+                                sessionId = resolvedSession.id,
                                 role = MessageRole.USER,
                                 text = "Execute the Architect's plan above step-by-step against the workspace files. Propose clean, minimal edits for user review."
                             )
                             db.messageDao().upsert(handoff.toEntity())
                         }
                     }
-                    val updated = currentSession.copy(
+                    val updated = resolvedSession.copy(
                         providerId = coder.id,
-                        title = if (currentSession.title == "New Coding Task") "Council: ${trimmed.take(36)}" else currentSession.title,
+                        title = if (resolvedSession.title == "New Coding Task") "Council: ${trimmed.take(36)}" else resolvedSession.title,
                         updatedAtMs = System.currentTimeMillis()
                     )
                     withContext(Dispatchers.IO) { with(EntityMappers) { db.sessionDao().upsert(updated.toEntity()) } }
@@ -1604,8 +2633,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startNewSession(title: String = "New Coding Task"): TaskSession? {
         val ws = activeWorkspace.value ?: return null
-        val prov = providers.value.firstOrNull { it.isDefault } ?: providers.value.firstOrNull()
         val s = settings.value
+        val prov = providers.value.firstOrNull { it.isDefault }
+            ?: providers.value.find { it.id == s.defaultProviderId }
+            ?: providers.value.firstOrNull()
         val session = TaskSession(
             id = UUID.randomUUID().toString(),
             workspaceId = ws.id,
@@ -1650,7 +2681,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendUserPrompt(promptText: String) {
+    fun sendUserPrompt(promptText: String, bypassBudgetCheck: Boolean = false) {
         val trimmed = promptText.trim()
         if (trimmed.isEmpty()) return
         checkConnectivity()
@@ -1658,15 +2689,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Open or select a workspace first.")
             return
         }
-        val currentSession = activeSession.value ?: startNewSession(trimmed.take(48)) ?: return
-        val prov = providers.value.find { it.id == currentSession.providerId }
+        val existingSession = activeSession.value
+        val s = settings.value
+        val prov = existingSession?.providerId?.let { pid -> providers.value.find { it.id == pid } }
             ?: providers.value.firstOrNull { it.isDefault }
+            ?: providers.value.find { it.id == s.defaultProviderId }
             ?: providers.value.firstOrNull()
         if (prov == null) {
             showBanner("Add an LLM provider in Providers before starting a task.")
             return
         }
 
+        val isReplyingToAskUser = existingSession?.pendingAskUser != null
+        if (!bypassBudgetCheck && !isReplyingToAskUser) {
+            val activeVault = activeVaultCredFor(prov.id)
+            val assess = BudgetThresholdEvaluator.evaluatePreflight(
+                config = s.budgetConfig,
+                runKind = BudgetRunKind.AGENT,
+                promptText = trimmed,
+                primaryProvider = prov,
+                allProviders = providers.value,
+                customRates = s.pricingRates,
+                limits = existingSession?.limits ?: s.defaultLimits,
+                session = existingSession,
+                existingHistory = if (existingSession != null) _activeMessages.value else emptyList(),
+                sessionsHistory = sessions.value,
+                activeVaultCredential = activeVault
+            )
+            if (assess.shouldConfirmBeforeRun) {
+                triggerBudgetGate(
+                    PendingBudgetPrompt(
+                        runKind = BudgetRunKind.AGENT,
+                        promptText = trimmed,
+                        primaryProvider = prov,
+                        existingSessionId = existingSession?.id,
+                        createNewSession = existingSession == null,
+                        assessment = assess
+                    )
+                )
+                return
+            }
+        }
+
+        val currentSession = existingSession ?: startNewSession(trimmed.take(48)) ?: return
         viewModelScope.launch {
             val title = if (currentSession.stepCount == 0 && currentSession.title == "New Coding Task") {
                 trimmed.take(48)
@@ -1689,7 +2754,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun resumeActiveSession() {
+    fun resumeActiveSession(bypassBudgetCheck: Boolean = false) {
         val ws = activeWorkspace.value ?: return
         val session = activeSession.value ?: return
         val prov = providers.value.find { it.id == session.providerId }
@@ -1699,7 +2764,195 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showBanner("Configure a provider first.")
             return
         }
+        val s = settings.value
+        if (!bypassBudgetCheck) {
+            val assess = BudgetThresholdEvaluator.evaluatePreflight(
+                config = s.budgetConfig,
+                runKind = BudgetRunKind.RESUME,
+                promptText = "Continue ${session.title}",
+                primaryProvider = prov,
+                allProviders = providers.value,
+                customRates = s.pricingRates,
+                limits = session.limits,
+                session = session,
+                existingHistory = _activeMessages.value,
+                sessionsHistory = sessions.value,
+                activeVaultCredential = activeVaultCredFor(prov.id)
+            )
+            if (assess.shouldConfirmBeforeRun) {
+                triggerBudgetGate(
+                    PendingBudgetPrompt(
+                        runKind = BudgetRunKind.RESUME,
+                        promptText = session.title,
+                        primaryProvider = prov,
+                        existingSessionId = session.id,
+                        assessment = assess
+                    )
+                )
+                return
+            }
+        }
         launchAgentRun(session, ws, prov)
+    }
+
+    private fun activeVaultCredFor(providerId: String): VaultCredentialMeta? {
+        val creds = _vaultState.value.credentials.filter { it.providerId == providerId }
+        return creds.firstOrNull { it.status == com.example.core.storage.KeySlotStatus.ACTIVE }
+            ?: creds.firstOrNull()
+    }
+
+    private fun triggerBudgetGate(prompt: PendingBudgetPrompt) {
+        _pendingBudgetPrompt.value = prompt
+        if (settings.value.budgetConfig.systemNotificationsEnabled) {
+            val primaryReason = prompt.assessment.reasons.firstOrNull()?.title ?: "Expensive agent run detected"
+            BudgetNotificationHelper.postPreRunWarning(
+                context = app,
+                title = "Budget Alert: ${prompt.runKind.label}",
+                message = "$primaryReason (Est. ${SessionAnalyticsCalculator.formatUsd(prompt.assessment.projectedRunCostUsd)} / ~${SessionAnalyticsCalculator.formatCompactTokens(prompt.assessment.estimatedProjectedRunTokens)} tok).",
+                isCritical = prompt.assessment.severity == BudgetAlertSeverity.CRITICAL
+            )
+        }
+    }
+
+    fun dismissPendingBudgetRun() {
+        _pendingBudgetPrompt.value = null
+    }
+
+    fun confirmPendingBudgetRun() {
+        val pending = _pendingBudgetPrompt.value ?: return
+        _pendingBudgetPrompt.value = null
+        executePendingBudgetPrompt(pending)
+    }
+
+    fun switchProviderAndRunPendingBudget(newProviderId: String) {
+        val pending = _pendingBudgetPrompt.value ?: return
+        _pendingBudgetPrompt.value = null
+        val newProv = providers.value.find { it.id == newProviderId } ?: pending.primaryProvider
+        val updatedPending = if (pending.runKind == BudgetRunKind.COUNCIL) {
+            pending.copy(primaryProvider = newProv, coderId = newProv.id)
+        } else {
+            pending.copy(primaryProvider = newProv)
+        }
+        viewModelScope.launch {
+            val sid = updatedPending.existingSessionId ?: activeSession.value?.id
+            if (!updatedPending.createNewSession && sid != null) {
+                withContext(Dispatchers.IO) {
+                    db.sessionDao().getById(sid)?.let { entity ->
+                        db.sessionDao().upsert(entity.copy(providerId = newProv.id, updatedAtMs = System.currentTimeMillis()))
+                    }
+                }
+            }
+            executePendingBudgetPrompt(updatedPending)
+        }
+    }
+
+    fun capTokensAndRunPendingBudget(newMaxTokens: Int) {
+        val pending = _pendingBudgetPrompt.value ?: return
+        _pendingBudgetPrompt.value = null
+        val bounded = newMaxTokens.coerceIn(5_000, 2_000_000)
+        viewModelScope.launch {
+            val sid = pending.existingSessionId ?: activeSession.value?.id
+            if (!pending.createNewSession && sid != null) {
+                withContext(Dispatchers.IO) {
+                    db.sessionDao().getById(sid)?.let { entity ->
+                        db.sessionDao().upsert(entity.copy(maxTokens = bounded, updatedAtMs = System.currentTimeMillis()))
+                    }
+                }
+            }
+            c.preferences.update { it.copy(defaultLimits = it.defaultLimits.copy(maxTokens = bounded)) }
+            executePendingBudgetPrompt(pending)
+        }
+    }
+
+    private fun executePendingBudgetPrompt(pending: PendingBudgetPrompt) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch {
+            if (pending.runKind == BudgetRunKind.ARENA) {
+                runArenaCompare(pending.arenaProviderIds, pending.promptText, bypassBudgetCheck = true)
+                return@launch
+            }
+            val session = if (pending.createNewSession) {
+                val created = createPersistedSessionLocked(
+                    ws = ws,
+                    title = pending.promptText.take(48).ifBlank { "New Coding Task" },
+                    providerId = pending.primaryProvider.id
+                )
+                _activeSessionId.value = created.id
+                created
+            } else {
+                val sid = pending.existingSessionId ?: activeSession.value?.id
+                val loaded = sid?.let { withContext(Dispatchers.IO) { db.sessionDao().getById(it)?.let { e -> with(EntityMappers) { e.toModel() } } } }
+                    ?: createPersistedSessionLocked(ws, pending.promptText.take(48).ifBlank { "New Coding Task" }, pending.primaryProvider.id)
+                _activeSessionId.value = loaded.id
+                loaded
+            }
+            when (pending.runKind) {
+                BudgetRunKind.COUNCIL -> runCouncilTask(pending.architectId, pending.coderId, pending.promptText, bypassBudgetCheck = true)
+                BudgetRunKind.RESUME -> launchAgentRun(session, ws, pending.primaryProvider)
+                BudgetRunKind.AGENT -> dispatchPromptToSession(session, ws, pending.primaryProvider, pending.promptText)
+                BudgetRunKind.ARENA -> Unit
+            }
+        }
+    }
+
+    private suspend fun createPersistedSessionLocked(ws: Workspace, title: String, providerId: String): TaskSession {
+        val s = settings.value
+        val session = TaskSession(
+            id = UUID.randomUUID().toString(),
+            workspaceId = ws.id,
+            providerId = providerId,
+            title = title,
+            approvalMode = s.defaultApprovalMode,
+            limits = s.defaultLimits
+        )
+        withContext(Dispatchers.IO) {
+            with(EntityMappers) { db.sessionDao().upsert(session.toEntity()) }
+        }
+        return session
+    }
+
+    private suspend fun dispatchPromptToSession(
+        currentSession: TaskSession,
+        ws: Workspace,
+        prov: ProviderProfile,
+        trimmed: String
+    ) {
+        val title = if (currentSession.stepCount == 0 && currentSession.title == "New Coding Task") {
+            trimmed.take(48)
+        } else currentSession.title
+        val userMsg = AgentMessage(
+            id = UUID.randomUUID().toString(),
+            sessionId = currentSession.id,
+            role = MessageRole.USER,
+            text = trimmed
+        )
+        withContext(Dispatchers.IO) {
+            with(EntityMappers) {
+                db.messageDao().upsert(userMsg.toEntity())
+                val updatedSession = currentSession.copy(
+                    title = title,
+                    providerId = prov.id,
+                    pendingAskUser = null,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                db.sessionDao().upsert(updatedSession.toEntity())
+            }
+        }
+        val launched = currentSession.copy(
+            title = title,
+            providerId = prov.id,
+            pendingAskUser = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        launchAgentRun(launched, ws, prov)
+    }
+
+    fun sendTestBudgetNotification() {
+        val posted = BudgetNotificationHelper.postTestNotification(app)
+        showBanner(
+            if (posted) "Sent Android budget alert test notification."
+            else "Enable system notification permission in Android Settings to receive tray alerts."
+        )
     }
 
     fun stopActiveTask() {
@@ -1710,51 +2963,343 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AgentForegroundService.notifyStopped(app)
     }
 
+    private fun activeLintProvider(): ProviderProfile? {
+        val activeSessProvId = activeSession.value?.providerId
+        return providers.value.find { it.id == activeSessProvId }
+            ?: providers.value.firstOrNull { it.isDefault }
+            ?: providers.value.find { it.id == settings.value.defaultProviderId }
+            ?: providers.value.firstOrNull()
+    }
+
+    fun toggleAutoAiLint() {
+        val next = !_autoAiLintEnabled.value
+        _autoAiLintEnabled.value = next
+        if (next) {
+            _openFile.value?.let { cur ->
+                if (cur.hexPreview == null) {
+                    scheduleRealtimeAiLint(cur.relativePath, cur.content, immediate = true)
+                }
+            }
+        }
+    }
+
+    fun updateAiLintReport(filePath: String, report: AiLintReport) {
+        val provName = activeLintProvider()?.displayName
+        _aiLintByFile.value = _aiLintByFile.value + (
+            filePath to AiLintFileState(
+                isAnalyzing = false,
+                report = report,
+                error = null,
+                providerName = provName
+            )
+        )
+    }
+
+    fun runAiLintNow(targetPath: String? = null) {
+        val tab = if (targetPath != null) {
+            _openTabs.value.find { it.relativePath == targetPath } ?: _openFile.value
+        } else {
+            _openFile.value
+        } ?: return
+        if (tab.hexPreview != null || tab.content.isBlank()) return
+        scheduleRealtimeAiLint(tab.relativePath, tab.content, immediate = true, force = true)
+    }
+
+    fun applyAiLintQuickFix(filePath: String, issue: LintIssue) {
+        val tab = _openTabs.value.find { it.relativePath == filePath } ?: _openFile.value ?: return
+        val updated = AiCodeLintEngine.applyQuickFix(tab.content, issue)
+        if (updated == tab.content) {
+            showBanner("Could not match snippet automatically on line ${issue.line}; open AI Lint for full view.")
+            return
+        }
+        updateTabContent(filePath, updated)
+        val existingState = _aiLintByFile.value[filePath]
+        existingState?.report?.let { rep ->
+            val remaining = rep.issues.filterNot { it == issue }
+            _aiLintByFile.value = _aiLintByFile.value + (
+                filePath to existingState.copy(report = rep.copy(issues = remaining))
+            )
+        }
+        emitHaptic(AppHapticTrigger.CODE_COMPLETION)
+        showBanner("Applied quick-fix (${issue.fixTitle}) on line ${issue.line}.")
+    }
+
+    fun requestAiQuickFixForDiagnostic(filePath: String, line: Int, message: String) {
+        val tab = _openTabs.value.find { it.relativePath == filePath } ?: _openFile.value ?: return
+        val prov = activeLintProvider() ?: run {
+            showBanner("Configure an LLM provider in Providers to generate AI quick-fixes.")
+            return
+        }
+        val prev = _aiLintByFile.value[filePath] ?: AiLintFileState(providerName = prov.displayName)
+        _aiLintByFile.value = _aiLintByFile.value + (filePath to prev.copy(isAnalyzing = true, error = null))
+        viewModelScope.launch {
+            val key = withContext(Dispatchers.IO) { c.secretVault.resolveActiveApiKey(prov.id, false).second }
+            AiCodeLintEngine.suggestQuickFixForDiagnostic(
+                router = c.providerRouter,
+                provider = prov,
+                apiKey = key,
+                code = tab.content,
+                filePath = filePath,
+                line = line,
+                diagnosticMessage = message
+            ).fold(
+                onSuccess = { issue ->
+                    val curReport = _aiLintByFile.value[filePath]?.report ?: AiLintReport("Quick-fix ready", emptyList(), com.example.core.model.TokenUsage())
+                    val merged = listOf(issue) + curReport.issues.filterNot { it.line == issue.line && it.message == issue.message }
+                    _aiLintByFile.value = _aiLintByFile.value + (
+                        filePath to AiLintFileState(
+                            isAnalyzing = false,
+                            report = curReport.copy(issues = merged),
+                            error = null,
+                            providerName = prov.displayName
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    _aiLintByFile.value = _aiLintByFile.value + (
+                        filePath to prev.copy(isAnalyzing = false, error = err.message ?: "Quick-fix generation failed")
+                    )
+                    showBanner("AI quick-fix failed: ${err.message}")
+                }
+            )
+        }
+    }
+
+    private fun scheduleRealtimeAiLint(
+        relativePath: String,
+        content: String,
+        immediate: Boolean,
+        force: Boolean = false
+    ) {
+        if (!force && !_autoAiLintEnabled.value) return
+        val low = relativePath.lowercase()
+        if (low.endsWith(".md") || low.endsWith(".markdown") || low.endsWith(".txt") || low.endsWith(".svg")) return
+        if (content.isBlank() || content.length > 28_000) return
+        val prov = activeLintProvider() ?: return
+        if (!isOnline.value && !prov.allowCleartextLocal) return
+
+        activeAiLintJob?.cancel()
+        activeAiLintJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(1400L)
+            }
+            val prev = _aiLintByFile.value[relativePath]
+            _aiLintByFile.value = _aiLintByFile.value + (
+                relativePath to AiLintFileState(
+                    isAnalyzing = true,
+                    report = prev?.report,
+                    error = null,
+                    providerName = prov.displayName
+                )
+            )
+            val apiKey = withContext(Dispatchers.IO) { c.secretVault.resolveActiveApiKey(prov.id, false).second }
+            AiCodeLintEngine.analyzeCode(
+                router = c.providerRouter,
+                provider = prov,
+                apiKey = apiKey,
+                code = content,
+                filePath = relativePath
+            ).fold(
+                onSuccess = { report ->
+                    _aiLintByFile.value = _aiLintByFile.value + (
+                        relativePath to AiLintFileState(
+                            isAnalyzing = false,
+                            report = report,
+                            error = null,
+                            providerName = prov.displayName
+                        )
+                    )
+                },
+                onFailure = { err ->
+                    _aiLintByFile.value = _aiLintByFile.value + (
+                        relativePath to AiLintFileState(
+                            isAnalyzing = false,
+                            report = prev?.report,
+                            error = err.message ?: "Static analysis error",
+                            providerName = prov.displayName
+                        )
+                    )
+                }
+            )
+        }
+    }
+
     fun respondToCommandPrompt(approved: Boolean) {
         val prompt = _pendingCommand.value ?: return
         _pendingCommand.value = null
         prompt.deferred.complete(approved)
     }
 
+    fun whitelistAndApproveCommand() {
+        val prompt = _pendingCommand.value ?: return
+        val key = prompt.executableKey
+        if (key.isNotBlank()) {
+            updateSettings { s -> s.copy(allowedCommands = s.allowedCommands + key) }
+        }
+        _pendingCommand.value = null
+        prompt.deferred.complete(true)
+    }
+
+    fun stopTerminalCommand() {
+        activeTerminalProcess.getAndSet(null)?.destroyForcibly()
+        activeTerminalJob?.cancel()
+        activeTerminalJob = null
+        _isRunningTerminalCmd.value = false
+        _terminalActiveCommand.value = null
+    }
+
     fun clearTerminalHistory() {
         _terminalHistory.value = emptyList()
+        _terminalStreamingOutput.value = ""
     }
 
     fun runTerminalCommand(rawCommand: String) {
         val trimmed = rawCommand.trim()
         if (trimmed.isEmpty()) return
         val ws = activeWorkspace.value
+        val wsRoot = ws?.let { File(it.rootPath) } ?: app.filesDir
+        val currentRel = _terminalCwdRel.value
+        val cwdFile = if (currentRel.isBlank()) wsRoot else File(wsRoot, currentRel).takeIf { it.exists() && it.isDirectory } ?: wsRoot
+        val cwdDisplay = if (currentRel.isBlank()) wsRoot.name else "${wsRoot.name}/$currentRel"
         val args = parseCommandLine(trimmed)
         if (args.isEmpty()) return
-        val executable = args.first()
-        val allowed = settings.value.allowedCommands
-        val cwdFile = ws?.let { File(it.rootPath) } ?: app.filesDir
+        val rawExecutable = args.first()
+        val executableKey = CommandRunner.normalizeExecutableKey(rawExecutable)
         val start = System.currentTimeMillis()
 
-        if (executable !in allowed) {
+        // Built-in interactive shell utilities (safe workspace-scoped navigation & help)
+        when (rawExecutable) {
+            "clear" -> {
+                emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
+                clearTerminalHistory()
+                return
+            }
+            "pwd" -> {
+                emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
+                _terminalHistory.value = (_terminalHistory.value + TerminalCommandEntry(
+                    id = UUID.randomUUID().toString(),
+                    commandLine = trimmed,
+                    cwd = cwdDisplay,
+                    exitCode = 0,
+                    timedOut = false,
+                    durationMs = 0L,
+                    output = cwdFile.absolutePath
+                )).takeLast(50)
+                return
+            }
+            "cd" -> {
+                emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
+                val targetArg = args.getOrNull(1).orEmpty().ifBlank { "." }
+                val targetDir = runCatching {
+                    val guard = PathGuard(wsRoot)
+                    val resolved = if (targetArg == "~" || targetArg == "/") wsRoot
+                    else {
+                        val candidate = File(cwdFile, targetArg).canonicalFile
+                        guard.resolve(candidate.relativeToOrNull(wsRoot.canonicalFile)?.path ?: "", allowRoot = true)
+                    }
+                    if (!resolved.exists() || !resolved.isDirectory) error("Directory not found: $targetArg")
+                    resolved
+                }
+                val entry = targetDir.fold(
+                    onSuccess = { dir ->
+                        val nextRel = dir.canonicalFile.relativeToOrNull(wsRoot.canonicalFile)?.path.orEmpty()
+                        _terminalCwdRel.value = nextRel
+                        TerminalCommandEntry(
+                            id = UUID.randomUUID().toString(),
+                            commandLine = trimmed,
+                            cwd = if (nextRel.isBlank()) wsRoot.name else "${wsRoot.name}/$nextRel",
+                            exitCode = 0,
+                            timedOut = false,
+                            durationMs = 0L,
+                            output = "\u001B[32mChanged directory to ${dir.absolutePath}\u001B[0m"
+                        )
+                    },
+                    onFailure = { err ->
+                        TerminalCommandEntry(
+                            id = UUID.randomUUID().toString(),
+                            commandLine = trimmed,
+                            cwd = cwdDisplay,
+                            exitCode = 1,
+                            timedOut = false,
+                            durationMs = 0L,
+                            output = "\u001B[31mcd: ${err.message}\u001B[0m"
+                        )
+                    }
+                )
+                _terminalHistory.value = (_terminalHistory.value + entry).takeLast(50)
+                return
+            }
+            "which" -> {
+                emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
+                val target = args.getOrNull(1).orEmpty()
+                val path = CommandRunner.resolveBinary(target, cwdFile)?.absolutePath
+                _terminalHistory.value = (_terminalHistory.value + TerminalCommandEntry(
+                    id = UUID.randomUUID().toString(),
+                    commandLine = trimmed,
+                    cwd = cwdDisplay,
+                    exitCode = if (path != null) 0 else 1,
+                    timedOut = false,
+                    durationMs = 0L,
+                    output = path ?: "$target: not found in Android sandbox PATH"
+                )).takeLast(50)
+                return
+            }
+            "help" -> {
+                emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
+                val available = CommandRunner.candidateCommands.filter { CommandRunner.isExecutableAvailable(it, cwdFile) }
+                val helpMsg = buildString {
+                    appendLine("\u001B[36mNexus Code Interactive Sandbox Terminal\u001B[0m")
+                    appendLine("Built-ins: cd <dir>, pwd, clear, which <cmd>, help")
+                    appendLine("Detected device/workspace binaries: ${available.joinToString(", ").ifEmpty { "none" }}")
+                    appendLine("Whitelisted in Settings: ${settings.value.allowedCommands.sorted().joinToString(", ").ifEmpty { "(none yet)" }}")
+                    appendLine("Gradle tip: run `./gradlew assembleDebug` or `./gradlew test` inside a Gradle project folder.")
+                }.trimEnd()
+                _terminalHistory.value = (_terminalHistory.value + TerminalCommandEntry(
+                    id = UUID.randomUUID().toString(),
+                    commandLine = trimmed,
+                    cwd = cwdDisplay,
+                    exitCode = 0,
+                    timedOut = false,
+                    durationMs = 0L,
+                    output = helpMsg
+                )).takeLast(50)
+                return
+            }
+        }
+
+        val allowed = settings.value.allowedCommands
+        val needsWhitelist = executableKey !in allowed && rawExecutable !in allowed
+        val availableOnDevice = CommandRunner.isExecutableAvailable(rawExecutable, cwdFile)
+
+        if (needsWhitelist && !availableOnDevice) {
             val entry = TerminalCommandEntry(
                 id = UUID.randomUUID().toString(),
                 commandLine = trimmed,
-                cwd = cwdFile.name,
-                exitCode = 126,
+                cwd = cwdDisplay,
+                exitCode = 127,
                 timedOut = false,
                 durationMs = 0L,
-                output = "Blocked: '$executable' is not enabled in Settings → Sandboxed Commands."
+                output = "\u001B[31mUnavailable in Android sandbox:\u001B[0m '$rawExecutable' is neither whitelisted nor present on this device/workspace."
             )
             _terminalHistory.value = (_terminalHistory.value + entry).takeLast(50)
-            showBanner("Enable '$executable' in Settings → Sandboxed Commands first.")
             return
         }
 
-        viewModelScope.launch {
+        activeTerminalJob?.cancel()
+        activeTerminalJob = viewModelScope.launch {
             val deferred = CompletableDeferred<Boolean>()
-            _pendingCommand.value = PendingCommandPrompt(trimmed, deferred)
+            _pendingCommand.value = PendingCommandPrompt(
+                commandLine = trimmed,
+                deferred = deferred,
+                canWhitelist = needsWhitelist && availableOnDevice,
+                executableKey = executableKey
+            )
             val approved = deferred.await()
             if (!approved) {
                 val denied = TerminalCommandEntry(
                     id = UUID.randomUUID().toString(),
                     commandLine = trimmed,
-                    cwd = cwdFile.name,
+                    cwd = cwdDisplay,
                     exitCode = -2,
                     timedOut = false,
                     durationMs = 0L,
@@ -1763,16 +3308,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _terminalHistory.value = (_terminalHistory.value + denied).takeLast(50)
                 return@launch
             }
+
+            // Use live settings (in case whitelistAndApproveCommand added executableKey)
+            val effectiveAllowed = settings.value.allowedCommands + executableKey
+            val timeoutSec = if (executableKey == "gradlew" || executableKey == "gradle") 180 else 45
+            emitHaptic(AppHapticTrigger.TERMINAL_COMMAND)
             _isRunningTerminalCmd.value = true
+            _terminalActiveCommand.value = trimmed
+            _terminalStreamingOutput.value = ""
             try {
-                val res = CommandRunner.run(args, cwdFile, allowed, timeoutSeconds = 20)
+                val liveBuf = StringBuilder()
+                val res = CommandRunner.runStreaming(
+                    args = args,
+                    cwd = cwdFile,
+                    allowedCommands = effectiveAllowed,
+                    timeoutSeconds = timeoutSec,
+                    maxOutputChars = 32_000,
+                    gradleUserHome = File(app.filesDir, ".gradle"),
+                    processHolder = activeTerminalProcess,
+                    onOutputChunk = { chunk ->
+                        synchronized(liveBuf) {
+                            if (liveBuf.length < 32_000) {
+                                liveBuf.append(chunk)
+                                _terminalStreamingOutput.value = liveBuf.toString()
+                            }
+                        }
+                    }
+                )
                 val elapsed = System.currentTimeMillis() - start
                 val entry = res.fold(
                     onSuccess = { r ->
                         TerminalCommandEntry(
                             id = UUID.randomUUID().toString(),
                             commandLine = trimmed,
-                            cwd = cwdFile.name,
+                            cwd = cwdDisplay,
                             exitCode = r.exitCode,
                             timedOut = r.timedOut,
                             durationMs = elapsed,
@@ -1783,17 +3352,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         TerminalCommandEntry(
                             id = UUID.randomUUID().toString(),
                             commandLine = trimmed,
-                            cwd = cwdFile.name,
+                            cwd = cwdDisplay,
                             exitCode = -1,
                             timedOut = false,
                             durationMs = elapsed,
-                            output = err.message ?: "Command failed."
+                            output = "\u001B[31m${err.message ?: "Command failed."}\u001B[0m"
                         )
                     }
                 )
                 _terminalHistory.value = (_terminalHistory.value + entry).takeLast(50)
+                if (ws != null) refreshWorkspaceData(ws)
             } finally {
                 _isRunningTerminalCmd.value = false
+                _terminalActiveCommand.value = null
+                _terminalStreamingOutput.value = ""
             }
         }
     }
@@ -1825,6 +3397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AgentForegroundService.notifyRunning(app, session.title, "Step ${session.stepCount + 1} • ${profile.modelName}")
         val (selectedVaultKeyId, apiKey) = c.secretVault.resolveActiveApiKey(profile.id, advanceRotation = true)
         var lastRecordedTokens = session.usage.totalTokens
+        val autoAppliedPaths = linkedSetOf<String>()
 
         val persistence = object : AgentPersistence {
             override suspend fun saveSession(session: TaskSession) {
@@ -1833,6 +3406,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (delta > 0L) {
                     lastRecordedTokens = session.usage.totalTokens
                     c.secretVault.recordTokenUsage(profile.id, selectedVaultKeyId, delta)
+                    refreshVaultStateLocked()
                 }
             }
 
@@ -1862,6 +3436,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             override suspend fun applyAutoApprovedChange(change: ProposedChange): String {
                 val entry = c.journalService.applyChange(guardFor(ws), change)
+                if (change.changeType != ChangeType.GIT_COMMIT) {
+                    autoAppliedPaths += change.relativePath
+                }
                 refreshWorkspaceData(ws)
                 return "Auto-applied ${change.description} (journal id=${entry.id.take(8)})."
             }
@@ -1923,24 +3500,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val history = db.messageDao().getForSession(session.id).map { with(EntityMappers) { it.toModel() } }
                 val rules = withContext(Dispatchers.IO) { c.workspaceRepo.loadProjectInstructions(ws) }
-                loop.run(
-                    initialSession = session,
-                    initialHistory = history,
-                    profile = profile,
-                    apiKey = apiKey,
-                    projectInstructions = rules,
-                    callbacks = AgentCallbacks(
-                        onStreamingText = { _streamingText.value = it },
-                        onStreamingReasoning = { _streamingReasoning.value = it },
-                        onSessionUpdated = { s ->
-                            AgentForegroundService.notifyRunning(app, s.title, "Step ${s.stepCount}/${s.limits.maxSteps} • ${s.usage.totalTokens} tok")
-                        }
-                    )
+                val otherSessionsMtdUsd = BudgetThresholdEvaluator.computeMonthToDateSpendUsd(
+                    sessions = sessions.value.filter { it.id != session.id },
+                    providers = providers.value,
+                    customRates = settings.value.pricingRates
                 )
+                val triggeredSet = alertedMilestonesBySession.getOrPut(session.id) { mutableSetOf() }
+                withEndpointTelemetry(EndpointOperationKind.AGENT_STEP, session.title.take(28)) {
+                    loop.run(
+                        initialSession = session,
+                        initialHistory = history,
+                        profile = profile,
+                        apiKey = apiKey,
+                        projectInstructions = rules,
+                        callbacks = AgentCallbacks(
+                            onStreamingText = { _streamingText.value = it },
+                            onStreamingReasoning = { _streamingReasoning.value = it },
+                            onSessionUpdated = { s ->
+                                AgentForegroundService.notifyRunning(app, s.title, "Step ${s.stepCount}/${s.limits.maxSteps} • ${s.usage.totalTokens} tok")
+                                val sCfg = settings.value
+                                val runtimeAlerts = BudgetThresholdEvaluator.evaluateRuntimeStep(
+                                    config = sCfg.budgetConfig,
+                                    session = s,
+                                    provider = profile,
+                                    customRates = sCfg.pricingRates,
+                                    otherSessionsMonthSpendUsd = otherSessionsMtdUsd,
+                                    alreadyTriggeredKeys = triggeredSet
+                                )
+                                runtimeAlerts.forEach { alert ->
+                                    triggeredSet.add(alert.milestoneKey)
+                                    showBanner("${alert.title}: ${alert.message}")
+                                    if (sCfg.budgetConfig.systemNotificationsEnabled) {
+                                        BudgetNotificationHelper.postRuntimeThresholdAlert(
+                                            context = app,
+                                            sessionId = s.id,
+                                            title = alert.title,
+                                            message = alert.message,
+                                            isCritical = alert.severity == BudgetAlertSeverity.CRITICAL
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    )
+                }
             } finally {
                 _streamingText.value = ""
                 _streamingReasoning.value = ""
                 AgentForegroundService.notifyStopped(app)
+                activeAgentJob = null
+                if (autoAppliedPaths.isNotEmpty()) {
+                    val touched = autoAppliedPaths.toList()
+                    reloadOpenTabsForPaths(ws, touched.toSet())
+                    triggerAutoTestsOnFileModification(touched)
+                }
             }
         }
     }
@@ -1963,6 +3576,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (change.changeType == ChangeType.GIT_COMMIT) {
                     val res = c.gitManager.commit(File(ws.rootPath), change.commitMessage.orEmpty())
                     res.getOrThrow()
+                    emitHaptic(AppHapticTrigger.GIT_COMMIT_SUCCESS)
                 }
                 val contentToApply = if (change.changeType == ChangeType.MODIFY_FILE && change.hunks.isNotEmpty() && change.originalContent != null) {
                     val anyDecided = change.hunks.any { it.decision != HunkDecision.PENDING }
@@ -1975,8 +3589,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 with(EntityMappers) {
                     db.proposedChangeDao().upsert(change.copy(status = ProposedChangeStatus.APPLIED).toEntity())
                 }
+                reloadOpenTabsForPaths(ws, setOf(change.relativePath))
                 refreshWorkspaceData(ws)
                 showBanner("Applied: ${change.description}")
+                if (change.changeType != ChangeType.GIT_COMMIT) {
+                    triggerAutoTestsOnFileModification(listOf(change.relativePath))
+                }
             }.onFailure { showBanner("Apply failed: ${it.message}") }
         }
     }
@@ -2129,8 +3747,778 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showBanner(message)
     }
 
-    fun launchTaskWithPrompt(prompt: String) {
-        startNewSession(prompt.take(40).ifBlank { "New Task" })
-        sendUserPrompt(prompt)
+    fun launchTaskWithPrompt(prompt: String, bypassBudgetCheck: Boolean = false) {
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) return
+        val ws = activeWorkspace.value ?: run {
+            showBanner("Open or select a workspace first.")
+            return
+        }
+        val s = settings.value
+        val prov = providers.value.firstOrNull { it.isDefault }
+            ?: providers.value.find { it.id == s.defaultProviderId }
+            ?: providers.value.firstOrNull()
+        if (prov == null) {
+            showBanner("Add an LLM provider in Providers before starting a task.")
+            return
+        }
+        if (!bypassBudgetCheck) {
+            val assess = BudgetThresholdEvaluator.evaluatePreflight(
+                config = s.budgetConfig,
+                runKind = BudgetRunKind.AGENT,
+                promptText = trimmed,
+                primaryProvider = prov,
+                allProviders = providers.value,
+                customRates = s.pricingRates,
+                limits = s.defaultLimits,
+                sessionsHistory = sessions.value,
+                activeVaultCredential = activeVaultCredFor(prov.id)
+            )
+            if (assess.shouldConfirmBeforeRun) {
+                triggerBudgetGate(
+                    PendingBudgetPrompt(
+                        runKind = BudgetRunKind.AGENT,
+                        promptText = trimmed,
+                        primaryProvider = prov,
+                        createNewSession = true,
+                        assessment = assess
+                    )
+                )
+                return
+            }
+        }
+        viewModelScope.launch {
+            val created = createPersistedSessionLocked(ws, trimmed.take(40).ifBlank { "New Task" }, prov.id)
+            _activeSessionId.value = created.id
+            dispatchPromptToSession(created, ws, prov, trimmed)
+        }
+    }
+
+    // --- Autonomous Code Refactoring Agent ---
+
+    fun scanWorkspaceForRefactoring() {
+        val ws = activeWorkspace.value ?: run {
+            _lastRefactorSummary.value = "Open a workspace first to scan for refactoring."
+            showBanner("Open a workspace first.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isScanningRefactor.value = true
+            try {
+                val root = File(ws.rootPath)
+                val report = CodeRefactorAgentEngine.scanWorkspace(
+                    rootDir = root,
+                    workspaceName = ws.name,
+                    guard = guardFor(ws),
+                    ignorePatterns = settings.value.ignorePatterns
+                )
+                _refactorScanReport.value = report
+                _lastRefactorSummary.value =
+                    "Scanned ${report.filesScanned} file(s) — Health ${report.healthScore}/100, ${report.plans.size} cleanup plan(s)."
+            } catch (t: Throwable) {
+                _lastRefactorSummary.value = "Refactor scan error: ${t.message}"
+                showBanner("Refactor scan failed: ${t.message}")
+            } finally {
+                _isScanningRefactor.value = false
+            }
+        }
+    }
+
+    fun executeRefactorPlan(
+        plan: RefactorCleanupPlan,
+        onTaskLaunched: () -> Unit = {}
+    ) {
+        val ws = activeWorkspace.value ?: return
+        val report = _refactorScanReport.value ?: return
+        if (plan.canAutoApplyOffline) {
+            viewModelScope.launch(Dispatchers.IO) {
+                _isExecutingRefactorPlan.value = true
+                try {
+                    val guard = guardFor(ws)
+                    val targetSessionId = activeSession.value?.id ?: "refactor-offline-${ws.id}"
+                    val changes = CodeRefactorAgentEngine.buildOfflineUnusedImportChanges(
+                        guard = guard,
+                        report = report,
+                        sessionId = targetSessionId,
+                        workspaceId = ws.id
+                    )
+                    if (changes.isEmpty()) {
+                        _lastRefactorSummary.value = "No unused imports require changes."
+                    } else if (settings.value.defaultApprovalMode == ApprovalMode.AUTO_APPROVE_EDITS) {
+                        val appliedPaths = mutableListOf<String>()
+                        for (change in changes) {
+                            c.journalService.applyChange(guard, change)
+                            appliedPaths.add(change.relativePath)
+                        }
+                        reloadOpenTabsForPaths(ws, appliedPaths.toSet())
+                        refreshWorkspaceData(ws)
+                        val msg = "Applied ${changes.size} safe import cleanup(s) (recorded in Journal)."
+                        _lastRefactorSummary.value = msg
+                        showBanner(msg)
+                        if (appliedPaths.isNotEmpty()) {
+                            triggerAutoTestsOnFileModification(appliedPaths)
+                        }
+                    } else {
+                        with(EntityMappers) {
+                            changes.forEach { db.proposedChangeDao().upsert(it.toEntity()) }
+                        }
+                        val msg = "Staged ${changes.size} safe cleanup patch(es) to Review."
+                        _lastRefactorSummary.value = msg
+                        showBanner(msg)
+                    }
+                    // Rescan workspace to reflect updated health score
+                    val updated = CodeRefactorAgentEngine.scanWorkspace(
+                        rootDir = File(ws.rootPath),
+                        workspaceName = ws.name,
+                        guard = guard,
+                        ignorePatterns = settings.value.ignorePatterns
+                    )
+                    _refactorScanReport.value = updated
+                } catch (t: Throwable) {
+                    _lastRefactorSummary.value = "Cleanup error: ${t.message}"
+                    showBanner("Cleanup error: ${t.message}")
+                } finally {
+                    _isExecutingRefactorPlan.value = false
+                }
+            }
+        } else {
+            val prov = providers.value.firstOrNull { it.isDefault }
+                ?: providers.value.find { it.id == settings.value.defaultProviderId }
+                ?: providers.value.firstOrNull()
+            if (prov == null) {
+                val msg = "Configure an LLM provider in Providers to execute AI refactoring plans."
+                _lastRefactorSummary.value = msg
+                showBanner(msg)
+                return
+            }
+            _lastRefactorSummary.value = "Launching autonomous AI refactor task for '${plan.title}'…"
+            launchTaskWithPrompt(plan.agentPrompt)
+            onTaskLaunched()
+        }
+    }
+
+    fun executeAllRefactorCleanups(onTaskLaunched: () -> Unit = {}) {
+        val ws = activeWorkspace.value ?: return
+        val report = _refactorScanReport.value ?: return
+        if (report.plans.isEmpty()) return
+
+        val offlinePlans = report.plans.filter { it.canAutoApplyOffline }
+        val aiPlans = report.plans.filterNot { it.canAutoApplyOffline }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _isExecutingRefactorPlan.value = true
+            try {
+                if (offlinePlans.isNotEmpty()) {
+                    val guard = guardFor(ws)
+                    val targetSessionId = activeSession.value?.id ?: "refactor-offline-${ws.id}"
+                    val changes = CodeRefactorAgentEngine.buildOfflineUnusedImportChanges(
+                        guard = guard,
+                        report = report,
+                        sessionId = targetSessionId,
+                        workspaceId = ws.id
+                    )
+                    if (changes.isNotEmpty()) {
+                        if (settings.value.defaultApprovalMode == ApprovalMode.AUTO_APPROVE_EDITS) {
+                            val applied = mutableListOf<String>()
+                            for (change in changes) {
+                                c.journalService.applyChange(guard, change)
+                                applied.add(change.relativePath)
+                            }
+                            reloadOpenTabsForPaths(ws, applied.toSet())
+                            refreshWorkspaceData(ws)
+                            _lastRefactorSummary.value = "Applied ${changes.size} offline cleanup(s)."
+                        } else {
+                            with(EntityMappers) {
+                                changes.forEach { db.proposedChangeDao().upsert(it.toEntity()) }
+                            }
+                            _lastRefactorSummary.value = "Staged ${changes.size} offline patch(es) to Review."
+                        }
+                    }
+                    _refactorScanReport.value = CodeRefactorAgentEngine.scanWorkspace(
+                        rootDir = File(ws.rootPath),
+                        workspaceName = ws.name,
+                        guard = guard,
+                        ignorePatterns = settings.value.ignorePatterns
+                    )
+                }
+            } finally {
+                _isExecutingRefactorPlan.value = false
+            }
+
+            if (aiPlans.isNotEmpty()) {
+                val prov = providers.value.firstOrNull { it.isDefault }
+                    ?: providers.value.find { it.id == settings.value.defaultProviderId }
+                    ?: providers.value.firstOrNull()
+                if (prov != null) {
+                    val consolidatedPrompt = CodeRefactorAgentEngine.buildConsolidatedAgentPrompt(ws.name, aiPlans)
+                    withContext(Dispatchers.Main) {
+                        launchTaskWithPrompt(consolidatedPrompt)
+                        onTaskLaunched()
+                    }
+                } else if (offlinePlans.isEmpty()) {
+                    val msg = "Add an LLM provider in Providers to run AI refactoring plans."
+                    _lastRefactorSummary.value = msg
+                    showBanner(msg)
+                }
+            }
+        }
+    }
+
+    // --- Autonomous Test Runner & Auto-Repair Agent ---
+
+    private suspend fun reloadOpenTabsForPaths(ws: Workspace, changedPaths: Set<String>) {
+        if (changedPaths.isEmpty()) return
+        val guard = guardFor(ws)
+        val refreshedTabs = _openTabs.value.map { tab ->
+            if (tab.relativePath in changedPaths) {
+                val f = runCatching { guard.resolve(tab.relativePath, allowRoot = false) }.getOrNull()
+                if (f != null && f.exists()) {
+                    val decoded = FileEncodingUtils.decode(f.readBytes())
+                    val markers = if (ws.isGitRepo || c.gitManager.isRepository(File(ws.rootPath))) {
+                        c.gitManager.lineDiffMarkers(File(ws.rootPath), tab.relativePath)
+                    } else emptyMap()
+                    tab.copy(
+                        content = decoded.text,
+                        originalContent = decoded.text,
+                        isDirty = false,
+                        diffMarkers = markers
+                    )
+                } else tab
+            } else tab
+        }
+        _openTabs.value = refreshedTabs
+        _openFile.value?.let { cur ->
+            if (cur.relativePath in changedPaths) {
+                _openFile.value = refreshedTabs.find { it.relativePath == cur.relativePath }
+            }
+        }
+    }
+
+    private fun rediscoverWorkspaceTestsLocked(ws: Workspace, guard: PathGuard) {
+        val discovered = TestRunnerEngine.discoverWorkspaceTests(File(ws.rootPath), guard)
+        val existingById = _autoTestState.value.tests.associateBy { it.id }
+        val merged = discovered.map { item ->
+            existingById[item.id]?.let { prev ->
+                item.copy(
+                    status = prev.status,
+                    durationMs = prev.durationMs,
+                    summary = prev.summary,
+                    stackTrace = prev.stackTrace,
+                    stackFrames = prev.stackFrames
+                )
+            } ?: item
+        }
+        _autoTestState.value = _autoTestState.value.copy(
+            tests = merged,
+            passedCount = merged.count { it.status == TestStatus.PASSED },
+            failedCount = merged.count { it.status == TestStatus.FAILED },
+            skippedCount = merged.count { it.status == TestStatus.SKIPPED }
+        )
+    }
+
+    fun rediscoverWorkspaceTests() {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = File(ws.rootPath)
+            val discovered = TestRunnerEngine.discoverWorkspaceTests(root, guardFor(ws))
+            _autoTestState.value = _autoTestState.value.copy(
+                tests = discovered,
+                passedCount = 0,
+                failedCount = 0,
+                skippedCount = 0,
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun clearAutoTestLogs() {
+        _autoTestState.value = _autoTestState.value.copy(logs = emptyList())
+    }
+
+    fun stopAutoTestAgent() {
+        autoTestJob?.cancel()
+        autoTestJob = null
+        appendAutoTestLog("[auto-test] Stopped by user.", isError = true)
+        _autoTestState.value = _autoTestState.value.copy(
+            phase = if (_autoTestState.value.failedCount > 0) AutoTestAgentPhase.FAILED_NEED_HELP else AutoTestAgentPhase.IDLE,
+            lastUpdatedMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun appendAutoTestLog(line: String, isError: Boolean = false) {
+        val cur = _autoTestState.value.logs
+        val updated = (cur + AutoTestLogEntry(line = line, isError = isError)).takeLast(600)
+        _autoTestState.value = _autoTestState.value.copy(logs = updated)
+    }
+
+    fun triggerAutoTestsOnFileModification(modifiedPaths: List<String>) {
+        if (suppressAutoTestHook) return
+        val s = settings.value
+        if (!s.autoTestOnFileChange) return
+        val ws = activeWorkspace.value ?: return
+        val clean = modifiedPaths.distinct().filter { it.isNotBlank() }
+        if (clean.isEmpty()) return
+
+        autoTestJob?.cancel()
+        autoTestJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(350L)
+            val root = File(ws.rootPath)
+            val allTests = TestRunnerEngine.discoverWorkspaceTests(root, guardFor(ws))
+            val impacted = TestRunnerEngine.selectImpactedTests(clean.toSet(), allTests)
+            executeTestAndRepairFlow(
+                ws = ws,
+                allTests = allTests,
+                targets = impacted,
+                triggerFiles = clean,
+                clearLogs = true,
+                allowAutoRepair = s.autoRepairFailingTests
+            )
+        }
+    }
+
+    fun runWorkspaceTestsAndAutoRepair(
+        targets: List<TestCaseItem>? = null,
+        clearLogs: Boolean = true,
+        allowAutoRepair: Boolean = settings.value.autoRepairFailingTests
+    ) {
+        val ws = activeWorkspace.value ?: return
+        autoTestJob?.cancel()
+        autoTestJob = viewModelScope.launch(Dispatchers.IO) {
+            val root = File(ws.rootPath)
+            val allTests = TestRunnerEngine.discoverWorkspaceTests(root, guardFor(ws))
+            val runTargets = targets ?: allTests
+            executeTestAndRepairFlow(
+                ws = ws,
+                allTests = allTests,
+                targets = runTargets,
+                triggerFiles = emptyList(),
+                clearLogs = clearLogs,
+                allowAutoRepair = allowAutoRepair
+            )
+        }
+    }
+
+    private suspend fun executeTestAndRepairFlow(
+        ws: Workspace,
+        allTests: List<TestCaseItem>,
+        targets: List<TestCaseItem>,
+        triggerFiles: List<String>,
+        clearLogs: Boolean,
+        allowAutoRepair: Boolean
+    ) {
+        val maxAttempts = settings.value.maxAutoRepairAttempts.coerceIn(1, 5)
+        val mergedInitial = allTests.map { item ->
+            if (targets.any { it.id == item.id }) item.copy(status = TestStatus.IDLE)
+            else _autoTestState.value.tests.find { it.id == item.id } ?: item
+        }
+        _autoTestState.value = _autoTestState.value.copy(
+            phase = AutoTestAgentPhase.RUNNING_TESTS,
+            triggeredByFiles = triggerFiles,
+            attempt = 0,
+            maxAttempts = maxAttempts,
+            tests = mergedInitial,
+            logs = if (clearLogs) emptyList() else _autoTestState.value.logs,
+            repairSummary = if (triggerFiles.isNotEmpty()) {
+                "Running impacted checks for ${triggerFiles.joinToString(", ")}"
+            } else {
+                "Running ${targets.size} test(s)…"
+            },
+            proposedRepairCount = 0,
+            repairedFiles = emptyList(),
+            lastUpdatedMs = System.currentTimeMillis()
+        )
+        if (triggerFiles.isNotEmpty()) {
+            appendAutoTestLog("[auto-test] File change detected (${triggerFiles.joinToString(", ")}) → running ${targets.size} impacted check(s)")
+        }
+
+        val failedFromFirst = streamTestBatchLocked(ws, targets)
+        if (failedFromFirst.isEmpty()) {
+            _autoTestState.value = _autoTestState.value.copy(
+                phase = AutoTestAgentPhase.GREEN,
+                repairSummary = "All ${targets.size} executed check(s) passed.",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            return
+        }
+
+        if (!allowAutoRepair) {
+            _autoTestState.value = _autoTestState.value.copy(
+                phase = AutoTestAgentPhase.FAILED_NEED_HELP,
+                repairSummary = "${failedFromFirst.size} failure(s) detected. Enable Auto-Repair or run repair manually.",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            showBanner("${failedFromFirst.size} test/check failure(s) detected after edit.")
+            return
+        }
+
+        var currentFailures = failedFromFirst
+        for (attempt in 1..maxAttempts) {
+            _autoTestState.value = _autoTestState.value.copy(
+                phase = AutoTestAgentPhase.DIAGNOSING,
+                attempt = attempt,
+                maxAttempts = maxAttempts,
+                repairSummary = "Diagnosing ${currentFailures.size} failure(s) (attempt $attempt/$maxAttempts)…",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            appendAutoTestLog("[auto-repair] Attempt $attempt/$maxAttempts diagnosing ${currentFailures.size} failure(s)…")
+
+            // Step 1: Try deterministic zero-LLM offline repair (e.g., invalid JSON trailing comma/BOM)
+            val offlineSessionId = "auto-repair-${ws.id}-${UUID.randomUUID().toString().take(8)}"
+            val offlineFixes = AutonomousTestRepairEngine.tryOfflineSafeRepairs(
+                guard = guardFor(ws),
+                failedTests = currentFailures,
+                sessionId = offlineSessionId,
+                workspaceId = ws.id
+            )
+            if (offlineFixes.isNotEmpty()) {
+                val autoApply = settings.value.defaultApprovalMode == ApprovalMode.AUTO_APPROVE_EDITS
+                if (autoApply) {
+                    suppressAutoTestHook = true
+                    try {
+                        offlineFixes.forEach { fix ->
+                            c.journalService.applyChange(guardFor(ws), fix, fix.proposedContent)
+                        }
+                    } finally {
+                        suppressAutoTestHook = false
+                    }
+                    val fixedPaths = offlineFixes.map { it.relativePath }.distinct()
+                    reloadOpenTabsForPaths(ws, fixedPaths.toSet())
+                    refreshWorkspaceData(ws)
+                    appendAutoTestLog("[auto-repair] Applied deterministic fix to ${fixedPaths.joinToString(", ")}; re-verifying…")
+                    _autoTestState.value = _autoTestState.value.copy(
+                        phase = AutoTestAgentPhase.VERIFYING,
+                        repairedFiles = (_autoTestState.value.repairedFiles + fixedPaths).distinct(),
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                    currentFailures = streamTestBatchLocked(ws, currentFailures)
+                    if (currentFailures.isEmpty()) {
+                        _autoTestState.value = _autoTestState.value.copy(
+                            phase = AutoTestAgentPhase.GREEN,
+                            repairSummary = "Auto-repaired ${fixedPaths.joinToString(", ")} and verified passing.",
+                            lastUpdatedMs = System.currentTimeMillis()
+                        )
+                        showBanner("Auto-Repair fixed ${fixedPaths.joinToString(", ")} — all tests passing!")
+                        return
+                    }
+                    continue
+                } else {
+                    with(EntityMappers) {
+                        offlineFixes.forEach { db.proposedChangeDao().upsert(it.toEntity()) }
+                    }
+                    _autoTestState.value = _autoTestState.value.copy(
+                        phase = AutoTestAgentPhase.AWAITING_REVIEW,
+                        proposedRepairCount = offlineFixes.size,
+                        repairedFiles = offlineFixes.map { it.relativePath }.distinct(),
+                        repairSummary = "Staged ${offlineFixes.size} offline JSON/schema repair(s) in Review. Approve to re-verify.",
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                    appendAutoTestLog("[auto-repair] Staged ${offlineFixes.size} fix(es) for review.")
+                    showBanner("Auto-Repair staged ${offlineFixes.size} fix(es) for Review.")
+                    return
+                }
+            }
+
+            // Step 2: Run autonomous LLM repair agent pass
+            if (activeAgentJob?.isActive == true) {
+                _autoTestState.value = _autoTestState.value.copy(
+                    phase = AutoTestAgentPhase.FAILED_NEED_HELP,
+                    repairSummary = "Agent is currently busy on another task; tap Auto-Repair in Test Runner once idle.",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                return
+            }
+
+            val s = settings.value
+            val prov = providers.value.firstOrNull { it.isDefault }
+                ?: providers.value.find { it.id == s.defaultProviderId }
+                ?: providers.value.firstOrNull()
+
+            if (prov == null) {
+                _autoTestState.value = _autoTestState.value.copy(
+                    phase = AutoTestAgentPhase.FAILED_NEED_HELP,
+                    repairSummary = "${currentFailures.size} failure(s) found — add an LLM provider to enable autonomous repair.",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                appendAutoTestLog("[auto-repair] Skipped LLM repair: no provider configured.", isError = true)
+                return
+            }
+
+            val repairPrompt = AutonomousTestRepairEngine.buildRepairPrompt(
+                failedTests = currentFailures,
+                modifiedPaths = triggerFiles,
+                attempt = attempt,
+                maxAttempts = maxAttempts
+            )
+            val created = createPersistedSessionLocked(
+                ws = ws,
+                title = "Auto-Repair: ${currentFailures.first().name.take(26)}",
+                providerId = prov.id
+            ).copy(
+                limits = s.defaultLimits.copy(
+                    maxSteps = s.defaultLimits.maxSteps.coerceAtMost(18),
+                    maxTokens = s.defaultLimits.maxTokens.coerceAtMost(64_000)
+                )
+            )
+            with(EntityMappers) { db.sessionDao().upsert(created.toEntity()) }
+            _activeSessionId.value = created.id
+
+            val userMsg = AgentMessage(
+                id = UUID.randomUUID().toString(),
+                sessionId = created.id,
+                role = MessageRole.USER,
+                text = repairPrompt
+            )
+            with(EntityMappers) { db.messageDao().upsert(userMsg.toEntity()) }
+
+            _autoTestState.value = _autoTestState.value.copy(
+                phase = AutoTestAgentPhase.REPAIRING,
+                lastSessionId = created.id,
+                repairSummary = "Agent repairing ${currentFailures.size} failure(s) with ${prov.displayName}…",
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+            appendAutoTestLog("[auto-repair] Running ${prov.displayName} (${prov.modelName}) in session '${created.title}'…")
+
+            val resultSession = executeAgentLoopBlocking(created, ws, prov)
+            val pendingForRepair = pendingChanges.value.filter { it.sessionId == created.id }
+            val journalForRepair = db.journalDao().getForSession(created.id).filter { !it.isUndo }
+
+            if (pendingForRepair.isNotEmpty()) {
+                val paths = pendingForRepair.map { it.relativePath }.distinct()
+                _autoTestState.value = _autoTestState.value.copy(
+                    phase = AutoTestAgentPhase.AWAITING_REVIEW,
+                    proposedRepairCount = pendingForRepair.size,
+                    repairedFiles = (_autoTestState.value.repairedFiles + paths).distinct(),
+                    lastSessionId = created.id,
+                    repairSummary = "Prepared ${pendingForRepair.size} repair diff(s) across ${paths.joinToString(", ")}. Approve to apply & auto-verify.",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                appendAutoTestLog("[auto-repair] Staged ${pendingForRepair.size} diff(s) for review (${paths.joinToString(", ")}).")
+                showBanner("Auto-Repair staged ${pendingForRepair.size} fix(es) for review.")
+                return
+            }
+
+            if (journalForRepair.isNotEmpty()) {
+                val fixedPaths = journalForRepair.map { it.relativePath }.distinct()
+                suppressAutoTestHook = true
+                try {
+                    reloadOpenTabsForPaths(ws, fixedPaths.toSet())
+                    refreshWorkspaceData(ws)
+                } finally {
+                    suppressAutoTestHook = false
+                }
+                _autoTestState.value = _autoTestState.value.copy(
+                    phase = AutoTestAgentPhase.VERIFYING,
+                    repairedFiles = (_autoTestState.value.repairedFiles + fixedPaths).distinct(),
+                    lastSessionId = created.id,
+                    repairSummary = "Applied ${journalForRepair.size} fix(es); re-running failed tests…",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                appendAutoTestLog("[auto-repair] Applied edits to ${fixedPaths.joinToString(", ")}; verifying tests…")
+                currentFailures = streamTestBatchLocked(ws, currentFailures)
+                if (currentFailures.isEmpty()) {
+                    _autoTestState.value = _autoTestState.value.copy(
+                        phase = AutoTestAgentPhase.GREEN,
+                        lastSessionId = created.id,
+                        repairSummary = "Autonomously repaired ${fixedPaths.joinToString(", ")} and verified all tests pass!",
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                    showBanner("Auto-Repair succeeded — tests are green!")
+                    return
+                }
+            } else {
+                val errHint = resultSession.lastError ?: "No file changes were produced."
+                _autoTestState.value = _autoTestState.value.copy(
+                    phase = AutoTestAgentPhase.FAILED_NEED_HELP,
+                    lastSessionId = created.id,
+                    repairSummary = "Auto-Repair stopped: $errHint",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+                appendAutoTestLog("[auto-repair] Stopped without edits: $errHint", isError = true)
+                return
+            }
+        }
+
+        _autoTestState.value = _autoTestState.value.copy(
+            phase = AutoTestAgentPhase.FAILED_NEED_HELP,
+            repairSummary = "Completed $maxAttempts repair attempt(s); ${currentFailures.size} failure(s) still remain.",
+            lastUpdatedMs = System.currentTimeMillis()
+        )
+        showBanner("Auto-Repair finished $maxAttempts attempt(s); ${currentFailures.size} failure(s) remain.")
+    }
+
+    private suspend fun streamTestBatchLocked(
+        ws: Workspace,
+        targets: List<TestCaseItem>
+    ): List<TestCaseItem> {
+        val root = File(ws.rootPath)
+        val s = settings.value
+        val resultsById = mutableMapOf<String, TestCaseItem>()
+        TestRunnerEngine.runTestsStream(
+            targets = targets,
+            workspaceRoot = root,
+            allowedCommands = s.allowedCommands,
+            deviceBinaries = _deviceBinaries.value
+        ).collect { ev ->
+            when (ev) {
+                is TestRunnerEvent.LogLine -> appendAutoTestLog(ev.line, ev.isError)
+                is TestRunnerEvent.TestStarted -> {
+                    val curTests = _autoTestState.value.tests.map {
+                        if (it.id == ev.testId) it.copy(status = TestStatus.RUNNING) else it
+                    }
+                    _autoTestState.value = _autoTestState.value.copy(tests = curTests)
+                }
+                is TestRunnerEvent.TestFinished -> {
+                    resultsById[ev.item.id] = ev.item
+                    val curTests = _autoTestState.value.tests.map {
+                        if (it.id == ev.item.id) ev.item else it
+                    }
+                    _autoTestState.value = _autoTestState.value.copy(
+                        tests = curTests,
+                        passedCount = curTests.count { it.status == TestStatus.PASSED },
+                        failedCount = curTests.count { it.status == TestStatus.FAILED },
+                        skippedCount = curTests.count { it.status == TestStatus.SKIPPED }
+                    )
+                }
+                is TestRunnerEvent.SuiteCompleted -> {
+                    _autoTestState.value = _autoTestState.value.copy(
+                        lastRunElapsedMs = ev.elapsedMs,
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+        return targets.mapNotNull { t ->
+            val res = resultsById[t.id]
+            if (res?.status == TestStatus.FAILED) res else null
+        }
+    }
+
+    private suspend fun executeAgentLoopBlocking(
+        session: TaskSession,
+        ws: Workspace,
+        profile: ProviderProfile
+    ): TaskSession {
+        AgentForegroundService.notifyRunning(app, session.title, "Auto-Repair • ${profile.modelName}")
+        val (selectedVaultKeyId, apiKey) = c.secretVault.resolveActiveApiKey(profile.id, advanceRotation = true)
+        var lastRecordedTokens = session.usage.totalTokens
+
+        val persistence = object : AgentPersistence {
+            override suspend fun saveSession(session: TaskSession) {
+                with(EntityMappers) { db.sessionDao().upsert(session.toEntity()) }
+                val delta = (session.usage.totalTokens - lastRecordedTokens).toLong()
+                if (delta > 0L) {
+                    lastRecordedTokens = session.usage.totalTokens
+                    c.secretVault.recordTokenUsage(profile.id, selectedVaultKeyId, delta)
+                    refreshVaultStateLocked()
+                }
+            }
+
+            override suspend fun appendMessage(message: AgentMessage) {
+                with(EntityMappers) { db.messageDao().upsert(message.toEntity()) }
+            }
+
+            override suspend fun saveProposedChange(change: ProposedChange) {
+                with(EntityMappers) { db.proposedChangeDao().upsert(change.toEntity()) }
+            }
+
+            override suspend fun saveArtifact(artifact: ArtifactRecord) {
+                db.artifactDao().upsert(
+                    com.example.core.storage.ArtifactEntity(
+                        artifact.id, artifact.sessionId, artifact.name, artifact.content, artifact.sizeBytes, artifact.createdAtMs
+                    )
+                )
+            }
+
+            override suspend fun saveContextSummary(record: ContextSummaryRecord) {
+                db.contextSummaryDao().upsert(
+                    com.example.core.storage.ContextSummaryEntity(
+                        record.id, record.sessionId, record.summarizedMessageCount, record.summaryText, record.createdAtMs
+                    )
+                )
+            }
+
+            override suspend fun applyAutoApprovedChange(change: ProposedChange): String {
+                val prevSuppress = suppressAutoTestHook
+                suppressAutoTestHook = true
+                return try {
+                    val entry = c.journalService.applyChange(guardFor(ws), change)
+                    refreshWorkspaceData(ws)
+                    "Auto-applied ${change.description} (journal id=${entry.id.take(8)})."
+                } finally {
+                    suppressAutoTestHook = prevSuppress
+                }
+            }
+        }
+
+        val readFileHashes = mutableMapOf<String, String>()
+        val toolCtx = ToolContext(
+            sessionId = session.id,
+            workspace = ws,
+            guard = guardFor(ws),
+            settings = settings.value,
+            readFileHashes = readFileHashes,
+            recordNote = { k, v ->
+                db.noteDao().upsert(com.example.core.storage.WorkspaceNoteEntity(ws.id, k, v, System.currentTimeMillis()))
+                _workspaceNotes.value = db.noteDao().getForWorkspace(ws.id).map { with(EntityMappers) { it.toModel() } }
+            },
+            readNotes = {
+                db.noteDao().getForWorkspace(ws.id).associate { it.key to it.value }
+            },
+            readArtifact = { id -> db.artifactDao().getById(id)?.content },
+            getOriginalForSession = { rel ->
+                db.journalDao().getForSession(session.id)
+                    .lastOrNull { it.relativePath == rel && !it.isUndo }?.beforeContent
+            }
+        )
+
+        val bridge = object : AgentToolBridge {
+            override fun availableTools(): List<ToolDefinition> = c.toolRegistry.definitions(settings.value, ws)
+            override suspend fun executeTool(name: String, argumentsJson: String, toolCallId: String): ToolExecutionOutcome =
+                c.toolRegistry.execute(name, argumentsJson, toolCallId, toolCtx)
+
+            override suspend fun executeApprovedCommand(args: List<String>, cwdPath: String, timeoutSeconds: Int): Pair<String, Boolean> {
+                val res = CommandRunner.run(args, File(cwdPath), settings.value.allowedCommands, timeoutSeconds)
+                return res.fold(
+                    onSuccess = { r ->
+                        val tag = if (r.timedOut) "[TIMED OUT] " else ""
+                        "${tag}Exit code: ${r.exitCode}\n${r.output}" to (r.exitCode != 0 || r.timedOut)
+                    },
+                    onFailure = { "Command failed: ${it.message}" to true }
+                )
+            }
+        }
+
+        val gate = object : AgentInteractionGate {
+            override suspend fun awaitCommandConfirmation(commandLine: String): Boolean {
+                val deferred = CompletableDeferred<Boolean>()
+                _pendingCommand.value = PendingCommandPrompt(commandLine, deferred)
+                return deferred.await()
+            }
+        }
+
+        val loop = AgentLoop(
+            adapter = c.providerRouter.adapterFor(profile),
+            persistence = persistence,
+            toolBridge = bridge,
+            gate = gate
+        )
+
+        return try {
+            val history = db.messageDao().getForSession(session.id).map { with(EntityMappers) { it.toModel() } }
+            val rules = withContext(Dispatchers.IO) { c.workspaceRepo.loadProjectInstructions(ws) }
+            withEndpointTelemetry(EndpointOperationKind.AGENT_STEP, "Auto-Repair") {
+                loop.run(
+                    initialSession = session,
+                    initialHistory = history,
+                    profile = profile,
+                    apiKey = apiKey,
+                    projectInstructions = rules
+                )
+            }
+        } finally {
+            _streamingText.value = ""
+            _streamingReasoning.value = ""
+            AgentForegroundService.notifyStopped(app)
+        }
     }
 }

@@ -1,5 +1,5 @@
 {
-  "name": "Anvil Code",
+  "name": "Nexus Code",
   "description": "Local-first agentic coding assistant with multi-provider LLM adapters, safe file tools, unified diff review, undo journal, and built-in Git.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

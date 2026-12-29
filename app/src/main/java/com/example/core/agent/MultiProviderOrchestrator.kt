@@ -7,6 +7,8 @@ import com.example.core.model.ProviderProfile
 import com.example.core.model.TokenUsage
 import com.example.core.provider.ProviderRouter
 import com.example.core.provider.ProviderTurnRequest
+import com.example.core.tools.EndpointOperationKind
+import com.example.core.tools.withEndpointTelemetry
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -49,23 +51,25 @@ class MultiProviderOrchestrator(
             async {
                 val start = System.currentTimeMillis()
                 runCatching {
-                    val turn = router.adapterFor(profile).completeTurn(
-                        ProviderTurnRequest(
-                            profile = profile.copy(streamingEnabled = false),
-                            apiKey = apiKeyLookup(profile.id),
-                            systemPrompt = systemContext.ifBlank { "You are a concise senior software engineer." },
-                            messages = listOf(
-                                AgentMessage(
-                                    id = UUID.randomUUID().toString(),
-                                    sessionId = "arena",
-                                    role = MessageRole.USER,
-                                    text = prompt
-                                )
-                            ),
-                            tools = emptyList(),
-                            maxOutputTokens = 1024
+                    val turn = withEndpointTelemetry(EndpointOperationKind.ARENA, "Arena vs ${providers.size}") {
+                        router.adapterFor(profile).completeTurn(
+                            ProviderTurnRequest(
+                                profile = profile.copy(streamingEnabled = false),
+                                apiKey = apiKeyLookup(profile.id),
+                                systemPrompt = systemContext.ifBlank { "You are a concise senior software engineer." },
+                                messages = listOf(
+                                    AgentMessage(
+                                        id = UUID.randomUUID().toString(),
+                                        sessionId = "arena",
+                                        role = MessageRole.USER,
+                                        text = prompt
+                                    )
+                                ),
+                                tools = emptyList(),
+                                maxOutputTokens = 1024
+                            )
                         )
-                    )
+                    }
                     ArenaResult(
                         provider = profile,
                         text = turn.text,
@@ -102,23 +106,25 @@ class MultiProviderOrchestrator(
                 appendLine(projectInstructions)
             }
         }
-        val turn = router.adapterFor(architect).completeTurn(
-            ProviderTurnRequest(
-                profile = architect.copy(streamingEnabled = false),
-                apiKey = apiKeyLookup(architect.id),
-                systemPrompt = sys,
-                messages = listOf(
-                    AgentMessage(
-                        id = UUID.randomUUID().toString(),
-                        sessionId = "council",
-                        role = MessageRole.USER,
-                        text = "Goal:\n$userGoal\n\nWorkspace overview:\n$workspaceSummary"
-                    )
-                ),
-                tools = emptyList(),
-                maxOutputTokens = 1024
+        val turn = withEndpointTelemetry(EndpointOperationKind.COUNCIL, "Council Architect") {
+            router.adapterFor(architect).completeTurn(
+                ProviderTurnRequest(
+                    profile = architect.copy(streamingEnabled = false),
+                    apiKey = apiKeyLookup(architect.id),
+                    systemPrompt = sys,
+                    messages = listOf(
+                        AgentMessage(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = "council",
+                            role = MessageRole.USER,
+                            text = "Goal:\n$userGoal\n\nWorkspace overview:\n$workspaceSummary"
+                        )
+                    ),
+                    tools = emptyList(),
+                    maxOutputTokens = 1024
+                )
             )
-        )
+        }
         turn.text to turn.usage
     }
 
@@ -130,27 +136,29 @@ class MultiProviderOrchestrator(
             "### ${c.changeType.name}: ${c.relativePath}\n${c.unifiedDiff.take(4000)}"
         }.take(16_000)
 
-        val turn = router.adapterFor(reviewer).completeTurn(
-            ProviderTurnRequest(
-                profile = reviewer.copy(streamingEnabled = false),
-                apiKey = apiKeyLookup(reviewer.id),
-                systemPrompt = """
-                    You are a strict Code Reviewer agent auditing proposed diffs before they are applied to disk.
-                    Start your reply with exactly one word on line 1: LGTM, SUGGESTIONS, or CAUTION.
-                    Then list concise, actionable bullet points covering correctness, edge cases, security, and maintainability.
-                """.trimIndent(),
-                messages = listOf(
-                    AgentMessage(
-                        id = UUID.randomUUID().toString(),
-                        sessionId = "review",
-                        role = MessageRole.USER,
-                        text = "Review these pending changes:\n\n$diffBundle"
-                    )
-                ),
-                tools = emptyList(),
-                maxOutputTokens = 768
+        val turn = withEndpointTelemetry(EndpointOperationKind.DIFF_REVIEW, "Diff Review (${changes.size} files)") {
+            router.adapterFor(reviewer).completeTurn(
+                ProviderTurnRequest(
+                    profile = reviewer.copy(streamingEnabled = false),
+                    apiKey = apiKeyLookup(reviewer.id),
+                    systemPrompt = """
+                        You are a strict Code Reviewer agent auditing proposed diffs before they are applied to disk.
+                        Start your reply with exactly one word on line 1: LGTM, SUGGESTIONS, or CAUTION.
+                        Then list concise, actionable bullet points covering correctness, edge cases, security, and maintainability.
+                    """.trimIndent(),
+                    messages = listOf(
+                        AgentMessage(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = "review",
+                            role = MessageRole.USER,
+                            text = "Review these pending changes:\n\n$diffBundle"
+                        )
+                    ),
+                    tools = emptyList(),
+                    maxOutputTokens = 768
+                )
             )
-        )
+        }
         val firstLine = turn.text.trim().lines().firstOrNull()?.uppercase().orEmpty()
         val verdict = when {
             firstLine.startsWith("CAUTION") -> "CAUTION"
@@ -172,23 +180,25 @@ class MultiProviderOrchestrator(
         require(gitDiff.isNotBlank() && !gitDiff.startsWith("(No uncommitted")) {
             "No uncommitted diff to summarize."
         }
-        val turn = router.adapterFor(provider).completeTurn(
-            ProviderTurnRequest(
-                profile = provider.copy(streamingEnabled = false),
-                apiKey = apiKeyLookup(provider.id),
-                systemPrompt = "Write a single concise Conventional Commits message (e.g. feat: ..., fix: ..., refactor: ...) describing this diff. Return ONLY the commit message text, no quotes or backticks.",
-                messages = listOf(
-                    AgentMessage(
-                        id = UUID.randomUUID().toString(),
-                        sessionId = "git-commit",
-                        role = MessageRole.USER,
-                        text = gitDiff.take(12_000)
-                    )
-                ),
-                tools = emptyList(),
-                maxOutputTokens = 128
+        val turn = withEndpointTelemetry(EndpointOperationKind.AI_COMMIT, "Draft Commit Message") {
+            router.adapterFor(provider).completeTurn(
+                ProviderTurnRequest(
+                    profile = provider.copy(streamingEnabled = false),
+                    apiKey = apiKeyLookup(provider.id),
+                    systemPrompt = "Write a single concise Conventional Commits message (e.g. feat: ..., fix: ..., refactor: ...) describing this diff. Return ONLY the commit message text, no quotes or backticks.",
+                    messages = listOf(
+                        AgentMessage(
+                            id = UUID.randomUUID().toString(),
+                            sessionId = "git-commit",
+                            role = MessageRole.USER,
+                            text = gitDiff.take(12_000)
+                        )
+                    ),
+                    tools = emptyList(),
+                    maxOutputTokens = 128
+                )
             )
-        )
+        }
         turn.text.trim().trim('`', '"', '\'').ifBlank { "chore: update workspace files" }
     }
 }

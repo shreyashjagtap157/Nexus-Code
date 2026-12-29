@@ -136,9 +136,12 @@ object VaultLogic {
         return (buckets + safeDelta).takeLast(MAX_QUOTA_BUCKETS)
     }
 
+    fun isUnderQuota(slot: VaultCredentialMeta): Boolean =
+        slot.monthlyTokenQuota <= 0L || slot.tokensUsed < slot.monthlyTokenQuota
+
     /**
      * Selects the credential slot ID to use according to the provider's rotation policy.
-     * Revoked slots are never returned.
+     * Revoked slots are never returned, and under-quota healthy slots are preferred.
      */
     fun selectNextKeyId(
         slots: List<VaultCredentialMeta>,
@@ -147,35 +150,109 @@ object VaultLogic {
     ): String? {
         val usable = slots.filter { it.status != KeySlotStatus.REVOKED }
         if (usable.isEmpty()) return null
-        val active = usable.firstOrNull { it.status == KeySlotStatus.ACTIVE }
+        val withinQuota = usable.filter(::isUnderQuota).ifEmpty { usable }
+        val active = withinQuota.firstOrNull { it.status == KeySlotStatus.ACTIVE }
+            ?: usable.firstOrNull { it.status == KeySlotStatus.ACTIVE }
 
         return when (policy) {
-            KeyRotationPolicy.MANUAL -> (active ?: usable.first()).id
+            KeyRotationPolicy.MANUAL -> (active?.takeIf(::isUnderQuota) ?: withinQuota.first()).id
             KeyRotationPolicy.ROUND_ROBIN -> {
-                val healthy = usable.filter { it.status != KeySlotStatus.RATE_LIMITED }.ifEmpty { usable }
+                val healthy = withinQuota.filter { it.status != KeySlotStatus.RATE_LIMITED }.ifEmpty { withinQuota }
                 val idx = ((rotationCursor % healthy.size) + healthy.size) % healthy.size
                 healthy[idx].id
             }
             KeyRotationPolicy.FAILOVER_ON_ERROR -> {
-                val activeHealthy = active != null &&
+                if (active != null &&
+                    isUnderQuota(active) &&
                     active.status == KeySlotStatus.ACTIVE &&
                     (active.healthHistory.lastOrNull()?.success != false)
-                if (activeHealthy && active != null) {
+                ) {
                     active.id
                 } else {
-                    usable.firstOrNull {
+                    withinQuota.firstOrNull {
                         it.id != active?.id &&
                             it.status != KeySlotStatus.RATE_LIMITED &&
                             it.healthHistory.lastOrNull()?.success != false
-                    }?.id ?: usable.firstOrNull { it.status != KeySlotStatus.RATE_LIMITED }?.id
+                    }?.id ?: withinQuota.firstOrNull { it.status != KeySlotStatus.RATE_LIMITED }?.id
                         ?: active?.id
-                        ?: usable.first().id
+                        ?: withinQuota.first().id
                 }
             }
             KeyRotationPolicy.LEAST_USED -> {
-                val healthy = usable.filter { it.status != KeySlotStatus.RATE_LIMITED }.ifEmpty { usable }
+                val healthy = withinQuota.filter { it.status != KeySlotStatus.RATE_LIMITED }.ifEmpty { withinQuota }
                 healthy.minByOrNull { it.tokensUsed }?.id
             }
         }
     }
+
+    data class CredentialFormatAssessment(
+        val detectedFamily: String,
+        val isPlausible: Boolean,
+        val warning: String? = null
+    )
+
+    fun assessCredentialFormat(
+        rawSecret: String,
+        providerHint: String = "",
+        allowOptionalLocal: Boolean = false
+    ): CredentialFormatAssessment {
+        val trimmed = rawSecret.trim()
+        if (trimmed.isEmpty()) {
+            return if (allowOptionalLocal) {
+                CredentialFormatAssessment("Local / No Key", isPlausible = true, warning = null)
+            } else {
+                CredentialFormatAssessment("Empty", isPlausible = false, warning = "Enter or paste a credential")
+            }
+        }
+        val hasEdgeWhitespace = rawSecret != trimmed || trimmed.any { it == '\n' || it == '\r' }
+        val family = when {
+            trimmed.startsWith("sk-ant-") -> "Anthropic Key"
+            trimmed.startsWith("sk-or-") -> "OpenRouter Key"
+            trimmed.startsWith("sk-proj-") -> "OpenAI Project Key"
+            trimmed.startsWith("sk-") -> "OpenAI-style Key"
+            trimmed.startsWith("AIza") -> "Google AIza Key"
+            trimmed.startsWith("nvapi-") -> "NVIDIA NIM Key"
+            trimmed.startsWith("gsk_") -> "Groq Key"
+            trimmed.startsWith("xai-") -> "xAI Grok Key"
+            trimmed.startsWith("github_pat_") || trimmed.startsWith("ghp_") -> "GitHub PAT"
+            trimmed.length >= 16 -> "Custom Secret"
+            else -> "Short Token"
+        }
+        val warn = when {
+            hasEdgeWhitespace -> "Contains newline or edge spaces (will trim on save)"
+            trimmed.length < 8 -> "Too short for standard API token"
+            providerHint.contains("anthropic", ignoreCase = true) &&
+                !trimmed.startsWith("sk-ant-") && !allowOptionalLocal ->
+                "Anthropic keys usually start with sk-ant-"
+            providerHint.contains("gemini", ignoreCase = true) &&
+                !trimmed.startsWith("AIza") && !allowOptionalLocal ->
+                "Gemini keys usually start with AIza"
+            else -> null
+        }
+        return CredentialFormatAssessment(
+            detectedFamily = family,
+            isPlausible = trimmed.length >= 8 || allowOptionalLocal,
+            warning = warn
+        )
+    }
+}
+
+@Serializable
+data class VaultEndpointValidationResult(
+    val providerId: String,
+    val keyId: String? = null,
+    val providerName: String,
+    val apiStyleLabel: String,
+    val endpointUrl: String,
+    val urlTlsOk: Boolean,
+    val modelsOk: Boolean,
+    val modelsCount: Int = 0,
+    val pingOk: Boolean,
+    val httpStatus: Int? = null,
+    val latencyMs: Long = 0L,
+    val summary: String,
+    val redactedDetails: String = "",
+    val checkedAtMs: Long = System.currentTimeMillis()
+) {
+    val overallPassed: Boolean get() = urlTlsOk && pingOk
 }

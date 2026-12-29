@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -78,20 +79,31 @@ import androidx.compose.ui.unit.sp
 import com.example.core.agent.ArenaResult
 import com.example.core.model.AgentMessage
 import com.example.core.model.ApprovalMode
+import com.example.core.model.BudgetAlertConfig
+import com.example.core.model.ChangeType
 import com.example.core.model.ContextSummaryRecord
 import com.example.core.model.FileNode
 import com.example.core.model.MessageRole
+import com.example.core.model.ProposedChange
+import com.example.core.model.ProviderPricingRate
 import com.example.core.model.ProviderProfile
 import com.example.core.model.SessionStatus
 import com.example.core.model.TaskLimits
 import com.example.core.model.TaskSession
 import com.example.core.model.ToolCallRecord
+import com.example.core.tools.BudgetThresholdEvaluator
+import com.example.core.tools.DiffSummaryCalculator
+import com.example.core.tools.MultiProviderTelemetryState
+import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.enterprise.PromptTemplates
 import com.example.ui.PendingCommandPrompt
 import com.example.ui.SessionCheckpoint
+import com.example.ui.components.AppHapticTrigger
 import com.example.ui.components.CollapsibleReasoningCard
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.StreamingTelemetryHud
+import com.example.ui.components.SyntaxHighlightedDiffBlock
+import com.example.ui.components.rememberAppHapticPerformer
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import kotlinx.coroutines.delay
@@ -103,6 +115,7 @@ private val slashCommands = listOf(
     "/git" to "Open Git version control console",
     "/symbols" to "Inspect workspace symbols in Files",
     "/grep" to "Search across workspace files",
+    "/stream" to "Open dedicated live Agent & FS Stream monitor",
     "/notes" to "Open ANVIL.md rules & workspace notes",
     "/council" to "Switch to Architect → Coder Council mode",
     "/arena" to "Switch to multi-provider Arena comparison",
@@ -125,6 +138,7 @@ fun TaskScreen(
     streamingText: String,
     streamingReasoning: String,
     pendingReviewCount: Int,
+    pendingChanges: List<ProposedChange> = emptyList(),
     pendingCommand: PendingCommandPrompt?,
     activePersonaId: String = "generalist",
     onSelectPersona: (String) -> Unit = {},
@@ -143,13 +157,21 @@ fun TaskScreen(
     onChangeApprovalMode: (ApprovalMode) -> Unit,
     onUpdateLimits: (TaskLimits) -> Unit,
     onOpenReview: () -> Unit,
+    onApproveChange: (ProposedChange) -> Unit = {},
+    onRejectChange: (ProposedChange) -> Unit = {},
     onOpenGit: () -> Unit,
     onOpenFiles: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenAnalytics: () -> Unit,
-    onCommandResponse: (Boolean) -> Unit
+    onOpenStream: () -> Unit = {},
+    onCommandResponse: (Boolean) -> Unit,
+    pricingRates: Map<String, ProviderPricingRate> = emptyMap(),
+    budgetConfig: BudgetAlertConfig = BudgetAlertConfig(),
+    telemetryState: MultiProviderTelemetryState = MultiProviderTelemetryState(),
+    hapticEnabled: Boolean = true
 ) {
     val ext = LocalAnvilColors.current
+    val triggerHaptic = rememberAppHapticPerformer(hapticEnabled)
     var mode by remember { mutableIntStateOf(0) } // 0=Agent, 1=Council, 2=Arena
     var prompt by remember { mutableStateOf("") }
     var attachedFiles by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -329,13 +351,14 @@ fun TaskScreen(
             "/review" -> { onOpenReview(); prompt = ""; return }
             "/diff", "/git" -> { onOpenGit(); prompt = ""; return }
             "/symbols", "/grep" -> { onOpenFiles(); prompt = ""; return }
+            "/stream" -> { onOpenStream(); prompt = ""; return }
             "/notes" -> { onOpenRules(); prompt = ""; return }
             "/council" -> { mode = 1; prompt = ""; return }
             "/arena" -> { mode = 2; prompt = ""; return }
             "/undo" -> { onUndoLast(); prompt = ""; return }
             "/clear" -> { onClearMessages(); prompt = ""; return }
             "/help" -> {
-                onSendPrompt("List the slash commands available in Anvil Code: " + slashCommands.joinToString(", ") { it.first })
+                onSendPrompt("List the slash commands available in Nexus Code: " + slashCommands.joinToString(", ") { it.first })
                 prompt = ""
                 return
             }
@@ -397,6 +420,11 @@ fun TaskScreen(
                                     onClick = { showTaskMenu = false; showLimitsDialog = true }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Live Agent & FS Stream") },
+                                    leadingIcon = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
+                                    onClick = { showTaskMenu = false; onOpenStream() }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Session Analytics") },
                                     leadingIcon = { Icon(Icons.Outlined.Analytics, contentDescription = null) },
                                     onClick = { showTaskMenu = false; onOpenAnalytics() }
@@ -416,11 +444,13 @@ fun TaskScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (session != null) {
+                        val estSessionCost = BudgetThresholdEvaluator.estimateSessionCostUsd(session, activeProvider, pricingRates)
+                        val costWarn = budgetConfig.enabled && budgetConfig.taskWarnCostUsd > 0.0 && estSessionCost >= budgetConfig.taskWarnCostUsd
                         StatusBadge(session.status)
                         Text(
-                            text = "Step ${session.stepCount}/${session.limits.maxSteps} • ${session.usage.totalTokens} tok",
+                            text = "Step ${session.stepCount}/${session.limits.maxSteps} • ${session.usage.totalTokens} tok • ${SessionAnalyticsCalculator.formatUsd(estSessionCost)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (costWarn) ext.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -468,6 +498,51 @@ fun TaskScreen(
                         isStreaming = isRunning,
                         ttftMs = ttftMs
                     )
+                }
+                if (telemetryState.totalRequests > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .testTag("task_multi_provider_telemetry_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = if (telemetryState.totalActiveCalls > 0) ext.successContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .border(0.5.dp, if (telemetryState.totalActiveCalls > 0) ext.success.copy(alpha = 0.45f) else ext.borderSubtle, RoundedCornerShape(8.dp))
+                                .clickable { onOpenAnalytics() }
+                        ) {
+                            Text(
+                                text = (if (telemetryState.totalActiveCalls > 0) "LIVE ${telemetryState.totalActiveCalls} • " else "ENDPOINTS • ") +
+                                    "${SessionAnalyticsCalculator.formatCompactTokens(telemetryState.totalSessionTokens)} tok • ${SessionAnalyticsCalculator.formatUsd(telemetryState.totalSessionCostUsd)}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (telemetryState.totalActiveCalls > 0) ext.success else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        telemetryState.endpointSummaries.take(4).forEach { ep ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .border(0.5.dp, if (ep.activeCallCount > 0) ext.success.copy(alpha = 0.45f) else ext.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { onOpenAnalytics() }
+                            ) {
+                                Text(
+                                    text = "${ep.providerName}: ${SessionAnalyticsCalculator.formatCompactTokens(ep.totalTokens)} • ${SessionAnalyticsCalculator.formatUsd(ep.estimatedCostUsd)}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = if (ep.activeCallCount > 0) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
                 when (mode) {
                     0 -> FlowRow(
@@ -720,6 +795,10 @@ fun TaskScreen(
                 }
             }
         } else {
+            val sessionPending = remember(pendingChanges, session?.id) {
+                val sid = session?.id
+                if (sid == null) pendingChanges else pendingChanges.filter { it.sessionId == sid }.ifEmpty { pendingChanges }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -781,6 +860,17 @@ fun TaskScreen(
                     }
                 }
 
+                if (sessionPending.isNotEmpty()) {
+                    items(sessionPending, key = { "inline_diff_${it.id}" }) { change ->
+                        InlineTaskDiffCard(
+                            change = change,
+                            onApprove = { onApproveChange(change) },
+                            onReject = { onRejectChange(change) },
+                            onOpenReview = onOpenReview
+                        )
+                    }
+                }
+
                 val ask = session?.pendingAskUser
                 if (ask != null) {
                     item {
@@ -815,6 +905,7 @@ fun TaskScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    triggerHaptic(AppHapticTrigger.CODE_COMPLETION)
                                     if (cmd in setOf("/plan")) prompt = "$cmd "
                                     else dispatchInput(cmd)
                                 }
@@ -1039,3 +1130,123 @@ private fun LimitsDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InlineTaskDiffCard(
+    change: ProposedChange,
+    onApprove: () -> Unit,
+    onReject: () -> Unit,
+    onOpenReview: () -> Unit
+) {
+    val ext = LocalAnvilColors.current
+    var expanded by remember(change.id) { mutableStateOf(true) }
+    var confirmDelete by remember(change.id) { mutableStateOf(false) }
+    val diffSummary = remember(change.unifiedDiff, change.hunks, change.id) {
+        DiffSummaryCalculator.fromProposedChanges(listOf(change))
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Confirm File Delete") },
+            text = { Text("Move '${change.relativePath}' to workspace trash? This can be undone from Change Journal or Files Trash.") },
+            confirmButton = {
+                Button(
+                    onClick = { confirmDelete = false; onApprove() },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.danger)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+        )
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .testTag("task_inline_diff_${change.id}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = change.changeType.name,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = change.relativePath,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "+${diffSummary.totalAdded} / -${diffSummary.totalRemoved} • ${change.description.take(48)}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "Collapse inline diff" else "Expand inline diff"
+                    )
+                }
+            }
+            if (!change.validationWarning.isNullOrBlank()) {
+                Text(change.validationWarning, style = MaterialTheme.typography.labelSmall, color = ext.danger)
+            }
+            if (change.staleDiskWarning) {
+                Text("Warning: File changed on disk after agent read it.", style = MaterialTheme.typography.labelSmall, color = ext.warning)
+            }
+            AnimatedVisibility(visible = expanded) {
+                val previewLines = remember(change.unifiedDiff) {
+                    change.unifiedDiff.lines().take(28).joinToString("\n")
+                }
+                SyntaxHighlightedDiffBlock(
+                    diffText = previewLines.ifBlank { change.unifiedDiff }
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = {
+                        if (change.changeType == ChangeType.DELETE_FILE) confirmDelete = true else onApprove()
+                    },
+                    modifier = Modifier.testTag("inline_diff_approve_${change.id}")
+                ) { Text("Apply") }
+                OutlinedButton(
+                    onClick = onReject,
+                    modifier = Modifier.testTag("inline_diff_reject_${change.id}")
+                ) { Text("Reject") }
+                TextButton(
+                    onClick = onOpenReview,
+                    modifier = Modifier.testTag("inline_diff_inspect_${change.id}")
+                ) { Text("Inspect Split") }
+            }
+        }
+    }
+}
+

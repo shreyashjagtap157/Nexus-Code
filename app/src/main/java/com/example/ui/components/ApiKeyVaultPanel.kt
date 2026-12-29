@@ -27,7 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Security
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NetworkCheck
@@ -56,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,19 +80,27 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.core.model.ProviderProfile
 import com.example.core.storage.KeyRotationPolicy
 import com.example.core.storage.KeySlotStatus
 import com.example.core.storage.VaultAuditEntry
 import com.example.core.storage.VaultAuditEventType
 import com.example.core.storage.VaultCredentialMeta
+import com.example.core.storage.VaultEndpointValidationResult
 import com.example.core.storage.VaultHealthSample
 import com.example.core.storage.VaultLogic
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -102,6 +117,12 @@ fun ApiKeyVaultPanel(
     policies: Map<String, KeyRotationPolicy>,
     auditLog: List<VaultAuditEntry>,
     isPingingAll: Boolean,
+    keystoreVerified: Boolean = true,
+    keystoreStatus: String = "AndroidKeyStore AES-256-GCM",
+    endpointValidations: Map<String, VaultEndpointValidationResult> = emptyMap(),
+    validatingKeyIds: Set<String> = emptySet(),
+    draftValidation: VaultEndpointValidationResult? = null,
+    isValidatingDraft: Boolean = false,
     onAddKey: (providerId: String, label: String, apiKey: String, monthlyQuota: Long, makeActive: Boolean) -> Unit,
     onRotateKey: (providerId: String, newLabel: String, newApiKey: String, retireOld: Boolean) -> Unit,
     onPromoteKey: (providerId: String, keyId: String) -> Unit,
@@ -110,11 +131,17 @@ fun ApiKeyVaultPanel(
     onUpdateQuota: (keyId: String, monthlyQuota: Long) -> Unit,
     onPingKey: (provider: ProviderProfile, keyId: String) -> Unit,
     onPingAll: () -> Unit,
+    onValidateDraft: (provider: ProviderProfile, rawKey: String) -> Unit = { _, _ -> },
+    onClearDraftValidation: () -> Unit = {},
+    onValidateSlot: (provider: ProviderProfile, keyId: String) -> Unit = { _, _ -> },
+    onValidateAllEndpoints: () -> Unit = {},
+    onUpdateSlotSecret: (providerId: String, keyId: String, newApiKey: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
     var addForProviderId by remember { mutableStateOf<String?>(null) }
     var rotateTarget by remember { mutableStateOf<Pair<ProviderProfile, VaultCredentialMeta?>?>(null) }
+    var editSecretTarget by remember { mutableStateOf<Pair<ProviderProfile, VaultCredentialMeta>?>(null) }
     var quotaTarget by remember { mutableStateOf<VaultCredentialMeta?>(null) }
     var revokeTarget by remember { mutableStateOf<VaultCredentialMeta?>(null) }
     var showAudit by remember { mutableStateOf(false) }
@@ -134,8 +161,15 @@ fun ApiKeyVaultPanel(
         AddVaultKeyDialog(
             providers = providers,
             initialProviderId = initialProvId,
-            onDismiss = { addForProviderId = null },
+            draftValidation = draftValidation,
+            isValidatingDraft = isValidatingDraft,
+            onValidateDraft = onValidateDraft,
+            onDismiss = {
+                onClearDraftValidation()
+                addForProviderId = null
+            },
             onSave = { provId, label, key, quota, active ->
+                onClearDraftValidation()
                 onAddKey(provId, label, key, quota, active)
                 addForProviderId = null
             }
@@ -144,12 +178,38 @@ fun ApiKeyVaultPanel(
 
     rotateTarget?.let { (prov, existing) ->
         RotateVaultKeyDialog(
-            providerName = prov.displayName,
+            provider = prov,
             currentFingerprint = existing?.maskedFingerprint,
-            onDismiss = { rotateTarget = null },
+            draftValidation = draftValidation,
+            isValidatingDraft = isValidatingDraft,
+            onValidateDraft = { rawKey -> onValidateDraft(prov, rawKey) },
+            onDismiss = {
+                onClearDraftValidation()
+                rotateTarget = null
+            },
             onRotate = { label, newKey, retireOld ->
+                onClearDraftValidation()
                 onRotateKey(prov.id, label, newKey, retireOld)
                 rotateTarget = null
+            }
+        )
+    }
+
+    editSecretTarget?.let { (prov, slot) ->
+        UpdateVaultSecretDialog(
+            provider = prov,
+            slot = slot,
+            draftValidation = draftValidation,
+            isValidatingDraft = isValidatingDraft,
+            onValidateDraft = { rawKey -> onValidateDraft(prov, rawKey) },
+            onDismiss = {
+                onClearDraftValidation()
+                editSecretTarget = null
+            },
+            onSave = { newKey ->
+                onClearDraftValidation()
+                onUpdateSlotSecret(prov.id, slot.id, newKey)
+                editSecretTarget = null
             }
         )
     }
@@ -210,7 +270,7 @@ fun ApiKeyVaultPanel(
                     Icon(
                         Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = ext.success,
+                        tint = if (keystoreVerified) ext.success else ext.warning,
                         modifier = Modifier.size(22.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -220,11 +280,15 @@ fun ApiKeyVaultPanel(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "AES-256-GCM • Android Keystore • Zero logs or Room storage",
+                            keystoreStatus,
                             style = MaterialTheme.typography.labelSmall,
-                            color = ext.success
+                            color = if (keystoreVerified) ext.success else ext.warning
                         )
                     }
+                    VaultBadge(
+                        text = if (keystoreVerified) "SEALED" else "APP-ENC",
+                        color = if (keystoreVerified) ext.success else ext.warning
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -237,31 +301,40 @@ fun ApiKeyVaultPanel(
                     VaultStatTile("Tokens", formatCompactTokens(totalTokens), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = onPingAll,
+                        onClick = onValidateAllEndpoints,
                         enabled = !isPingingAll && activeSlots.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("vault_ping_all")
+                        modifier = Modifier.testTag("vault_validate_all")
                     ) {
                         if (isPingingAll) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Outlined.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isPingingAll) "Pinging…" else "Ping All")
+                        Text(if (isPingingAll) "Validating…" else "Validate All")
+                    }
+                    OutlinedButton(
+                        onClick = onPingAll,
+                        enabled = !isPingingAll && activeSlots.isNotEmpty(),
+                        modifier = Modifier.testTag("vault_ping_all")
+                    ) {
+                        Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ping All")
                     }
                     Button(
-                        onClick = { addForProviderId = providers.firstOrNull()?.id.orEmpty() },
+                        onClick = {
+                            onClearDraftValidation()
+                            addForProviderId = providers.firstOrNull()?.id.orEmpty()
+                        },
                         enabled = providers.isNotEmpty(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("vault_add_key")
+                        modifier = Modifier.testTag("vault_add_key")
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -431,7 +504,14 @@ fun ApiKeyVaultPanel(
                         slots.forEach { slot ->
                             VaultSlotRow(
                                 slot = slot,
+                                validationResult = endpointValidations[slot.id],
+                                isValidating = slot.id in validatingKeyIds,
                                 onPing = { onPingKey(prov, slot.id) },
+                                onValidate = { onValidateSlot(prov, slot.id) },
+                                onEditSecret = {
+                                    onClearDraftValidation()
+                                    editSecretTarget = prov to slot
+                                },
                                 onPromote = { onPromoteKey(prov.id, slot.id) },
                                 onEditQuota = { quotaTarget = slot },
                                 onRevoke = { revokeTarget = slot }
@@ -448,8 +528,9 @@ fun ApiKeyVaultPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
                         .clickable { showAudit = !showAudit }
-                        .padding(vertical = 2.dp),
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -532,12 +613,17 @@ fun ApiKeyVaultPanel(
 @Composable
 private fun VaultSlotRow(
     slot: VaultCredentialMeta,
+    validationResult: VaultEndpointValidationResult? = null,
+    isValidating: Boolean = false,
     onPing: () -> Unit,
+    onValidate: () -> Unit,
+    onEditSecret: () -> Unit,
     onPromote: () -> Unit,
     onEditQuota: () -> Unit,
     onRevoke: () -> Unit
 ) {
     val ext = LocalAnvilColors.current
+    var showValidationDetails by remember { mutableStateOf(false) }
     val ageDays = VaultLogic.keyAgeDays(slot.lastRotatedAtMs)
     val ageLabel = VaultLogic.rotationHealthLabel(ageDays)
     val statusColor = when (slot.status) {
@@ -606,14 +692,35 @@ private fun VaultSlotRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (validationResult != null) {
+                EndpointValidationSummaryCard(
+                    result = validationResult,
+                    expanded = showValidationDetails,
+                    onToggleExpand = { showValidationDetails = !showValidationDetails }
+                )
+            }
             if (slot.status != KeySlotStatus.REVOKED) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(
+                        onClick = onValidate,
+                        enabled = !isValidating,
+                        modifier = Modifier.testTag("vault_validate_${slot.id}")
+                    ) {
+                        if (isValidating) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.FactCheck, contentDescription = "Validate endpoint & credential", modifier = Modifier.size(18.dp))
+                        }
+                    }
                     IconButton(onClick = onPing, modifier = Modifier.testTag("vault_ping_${slot.id}")) {
                         Icon(Icons.Rounded.NetworkCheck, contentDescription = "Ping credential", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onEditSecret, modifier = Modifier.testTag("vault_edit_${slot.id}")) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Edit encrypted credential", modifier = Modifier.size(18.dp))
                     }
                     if (slot.status != KeySlotStatus.ACTIVE) {
                         IconButton(onClick = onPromote, modifier = Modifier.testTag("vault_promote_${slot.id}")) {
@@ -776,26 +883,118 @@ private fun QuotaUsageSparkline(
     }
 }
 
+@Composable
+private fun EndpointValidationSummaryCard(
+    result: VaultEndpointValidationResult,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalAnvilColors.current
+    val tint = if (result.overallPassed) ext.success else ext.danger
+    Surface(
+        color = tint.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, tint.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
+            .clickable { onToggleExpand() }
+            .testTag("vault_validation_card")
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    imageVector = if (result.overallPassed) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = result.summary,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Hide validation details" else "Show validation details",
+                    tint = tint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                VaultBadge("TLS ${if (result.urlTlsOk) "OK" else "FAIL"}", if (result.urlTlsOk) ext.success else ext.danger)
+                VaultBadge(
+                    if (result.modelsOk) "${result.modelsCount} MODELS" else "MODELS N/A",
+                    if (result.modelsOk) ext.success else ext.warning
+                )
+                VaultBadge(
+                    if (result.pingOk) "AUTH OK ${result.latencyMs}ms" else "AUTH FAIL",
+                    if (result.pingOk) ext.success else ext.danger
+                )
+            }
+            AnimatedVisibility(visible = expanded && result.redactedDetails.isNotBlank()) {
+                Text(
+                    text = result.redactedDetails,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddVaultKeyDialog(
     providers: List<ProviderProfile>,
     initialProviderId: String,
+    draftValidation: VaultEndpointValidationResult?,
+    isValidatingDraft: Boolean,
+    onValidateDraft: (ProviderProfile, String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (providerId: String, label: String, apiKey: String, monthlyQuota: Long, makeActive: Boolean) -> Unit
 ) {
     var selectedProvId by remember { mutableStateOf(initialProviderId.ifBlank { providers.firstOrNull()?.id.orEmpty() }) }
     var label by remember { mutableStateOf("Backup Key") }
-    var apiKey by remember { mutableStateOf("") }
+    var apiKey by remember { mutableStateOf(TextFieldValue("")) }
     var quotaRaw by remember { mutableStateOf("") }
     var makeActive by remember { mutableStateOf(false) }
+    var expandValidation by remember { mutableStateOf(true) }
+    val selectedProvider = remember(providers, selectedProvId) {
+        providers.find { it.id == selectedProvId }
+    }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Encrypted Key") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Provider", style = MaterialTheme.typography.labelSmall)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ObsidianGlassDialogSurface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add Encrypted Credential", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close add key dialog")
+                    }
+                }
+                Text("Target LLM Provider Endpoint", style = MaterialTheme.typography.labelSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     providers.forEach { p ->
                         FilterChip(
@@ -805,14 +1004,23 @@ private fun AddVaultKeyDialog(
                         )
                     }
                 }
+                selectedProvider?.let { p ->
+                    Text(
+                        "${p.apiStyle.displayName} • ${p.baseUrl}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Slot label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
+                MaskedCredentialField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (stored AES-256 encrypted)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("vault_add_key_input")
+                    label = "API Key (masked & AES-256-GCM encrypted)",
+                    providerHint = selectedProvider?.displayName.orEmpty(),
+                    allowOptionalLocal = selectedProvider?.allowCleartextLocal == true,
+                    fieldTestTag = "vault_add_key_input",
+                    pasteTestTag = "vault_add_key_paste"
                 )
                 OutlinedTextField(
                     value = quotaRaw,
@@ -826,68 +1034,212 @@ private fun AddVaultKeyDialog(
                     Text("Set as Active immediately", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = makeActive, onCheckedChange = { makeActive = it })
                 }
+                if (draftValidation != null) {
+                    EndpointValidationSummaryCard(
+                        result = draftValidation,
+                        expanded = expandValidation,
+                        onToggleExpand = { expandValidation = !expandValidation }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = selectedProvider != null && !isValidatingDraft && (apiKey.text.isNotBlank() || selectedProvider.allowCleartextLocal),
+                        onClick = { selectedProvider?.let { onValidateDraft(it, apiKey.text.trim()) } },
+                        modifier = Modifier.weight(1f).testTag("vault_add_validate_button")
+                    ) {
+                        if (isValidatingDraft) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isValidatingDraft) "Testing…" else "Validate Endpoint")
+                    }
+                    Button(
+                        onClick = {
+                            val quota = quotaRaw.toLongOrNull() ?: 0L
+                            onSave(selectedProvId, label, apiKey.text.trim(), quota, makeActive)
+                        },
+                        enabled = selectedProvId.isNotBlank() && apiKey.text.isNotBlank(),
+                        modifier = Modifier.weight(1f).testTag("vault_add_key_confirm")
+                    ) { Text("Encrypt & Save") }
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val quota = quotaRaw.toLongOrNull() ?: 0L
-                    onSave(selectedProvId, label, apiKey.trim(), quota, makeActive)
-                },
-                enabled = selectedProvId.isNotBlank() && apiKey.isNotBlank(),
-                modifier = Modifier.testTag("vault_add_key_confirm")
-            ) { Text("Encrypt & Save") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
 }
 
 @Composable
 private fun RotateVaultKeyDialog(
-    providerName: String,
+    provider: ProviderProfile,
     currentFingerprint: String?,
+    draftValidation: VaultEndpointValidationResult?,
+    isValidatingDraft: Boolean,
+    onValidateDraft: (String) -> Unit,
     onDismiss: () -> Unit,
     onRotate: (newLabel: String, newApiKey: String, retireOld: Boolean) -> Unit
 ) {
     var newLabel by remember { mutableStateOf("Rotated Key") }
-    var newKey by remember { mutableStateOf("") }
+    var newKey by remember { mutableStateOf(TextFieldValue("")) }
     var retireOld by remember { mutableStateOf(false) }
+    var expandValidation by remember { mutableStateOf(true) }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text("Rotate $providerName Key") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ObsidianGlassDialogSurface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Autorenew, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Rotate ${provider.displayName} Key", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close rotate dialog")
+                    }
+                }
                 Text(
-                    if (currentFingerprint != null) "Replacing active slot $currentFingerprint."
+                    if (currentFingerprint != null) "Replacing active slot $currentFingerprint (${provider.apiStyle.displayName})."
                     else "Adding a fresh active encrypted key slot.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(value = newLabel, onValueChange = { newLabel = it }, label = { Text("New slot label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
+                MaskedCredentialField(
                     value = newKey,
                     onValueChange = { newKey = it },
-                    label = { Text("New API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("vault_rotate_key_input")
+                    label = "New API Key",
+                    providerHint = provider.displayName,
+                    allowOptionalLocal = provider.allowCleartextLocal,
+                    fieldTestTag = "vault_rotate_key_input"
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("Wipe old secret immediately", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = retireOld, onCheckedChange = { retireOld = it })
                 }
+                if (draftValidation != null) {
+                    EndpointValidationSummaryCard(
+                        result = draftValidation,
+                        expanded = expandValidation,
+                        onToggleExpand = { expandValidation = !expandValidation }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !isValidatingDraft && newKey.text.isNotBlank(),
+                        onClick = { onValidateDraft(newKey.text.trim()) },
+                        modifier = Modifier.weight(1f).testTag("vault_rotate_validate_button")
+                    ) {
+                        if (isValidatingDraft) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isValidatingDraft) "Testing…" else "Validate")
+                    }
+                    Button(
+                        onClick = { onRotate(newLabel, newKey.text.trim(), retireOld) },
+                        enabled = newKey.text.isNotBlank(),
+                        modifier = Modifier.weight(1f).testTag("vault_rotate_confirm")
+                    ) { Text("Rotate Now") }
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onRotate(newLabel, newKey.trim(), retireOld) },
-                enabled = newKey.isNotBlank(),
-                modifier = Modifier.testTag("vault_rotate_confirm")
-            ) { Text("Rotate Now") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        }
+    }
+}
+
+@Composable
+private fun UpdateVaultSecretDialog(
+    provider: ProviderProfile,
+    slot: VaultCredentialMeta,
+    draftValidation: VaultEndpointValidationResult?,
+    isValidatingDraft: Boolean,
+    onValidateDraft: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var updatedKey by remember { mutableStateOf(TextFieldValue("")) }
+    var expandValidation by remember { mutableStateOf(true) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ObsidianGlassDialogSurface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .padding(vertical = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Update '${slot.label}'", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close update dialog")
+                    }
+                }
+                Text(
+                    "Current fingerprint: ${slot.maskedFingerprint} • ${provider.displayName}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                MaskedCredentialField(
+                    value = updatedKey,
+                    onValueChange = { updatedKey = it },
+                    label = "New Encrypted Credential",
+                    providerHint = provider.displayName,
+                    allowOptionalLocal = provider.allowCleartextLocal,
+                    fieldTestTag = "vault_update_key_input"
+                )
+                if (draftValidation != null) {
+                    EndpointValidationSummaryCard(
+                        result = draftValidation,
+                        expanded = expandValidation,
+                        onToggleExpand = { expandValidation = !expandValidation }
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !isValidatingDraft && updatedKey.text.isNotBlank(),
+                        onClick = { onValidateDraft(updatedKey.text.trim()) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isValidatingDraft) "Testing…" else "Validate")
+                    }
+                    Button(
+                        enabled = updatedKey.text.isNotBlank(),
+                        onClick = { onSave(updatedKey.text.trim()) },
+                        modifier = Modifier.weight(1f).testTag("vault_update_key_confirm")
+                    ) {
+                        Text("Save Secret")
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

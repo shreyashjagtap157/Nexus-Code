@@ -20,56 +20,214 @@ data class CommitDagNode(
     val lane: Int,
     val parentShortIds: List<String>,
     val hasGpgSignature: Boolean,
-    val timestampMs: Long
+    val timestampMs: Long,
+    val parentFullIds: List<String> = emptyList(),
+    val branchLabels: List<String> = emptyList(),
+    val tagLabels: List<String> = emptyList(),
+    val isHead: Boolean = false
+)
+
+data class GraphRowTopology(
+    val commitLane: Int,
+    val passingTopLanes: List<Int>,
+    val passingBottomLanes: List<Int>,
+    val incomingFromLanes: List<Int>,
+    val outgoingToLanes: List<Int>,
+    val maxLaneInWindow: Int
 )
 
 data class BlameLine(val lineNumber: Int, val shortCommit: String, val author: String, val dateLabel: String, val text: String)
 
 data class ReflogItem(val index: Int, val shortId: String, val comment: String, val timestampMs: Long)
 
-data class MergeConflictBlock(val filePath: String, val startLine: Int, val ours: String, val theirs: String)
+data class MergeConflictBlock(
+    val filePath: String,
+    val startLine: Int,
+    val ours: String,
+    val theirs: String,
+    val base: String = "",
+    val oursLabel: String = "HEAD",
+    val theirsLabel: String = "Incoming",
+    val endLine: Int = startLine
+)
 
 data class SubmoduleInfo(val name: String, val path: String, val url: String)
 
 object EnterpriseGitExtras {
-    /** Feature 61 & 64: Build commit DAG lane layout + GPG signature header inspection. */
-    fun buildCommitDag(repoDir: File, maxCount: Int = 30): List<CommitDagNode> = runCatching {
+    /** Feature 61 & 64: Multi-branch commit DAG lane layout + branch/tag refs + GPG inspection. */
+    fun buildCommitDag(repoDir: File, maxCount: Int = 40): List<CommitDagNode> = runCatching {
         Git.open(repoDir).use { git ->
-            val commits = git.log().setMaxCount(maxCount).call().toList()
-            val laneMap = LinkedHashMap<String, Int>()
-            val nodes = mutableListOf<CommitDagNode>()
-            var nextLane = 0
-            commits.forEach { commit: RevCommit ->
-                val full = commit.name
-                val lane = laneMap.getOrPut(full) { nextLane++ % 6 }
-                val parents = commit.parents.map { p ->
-                    val pName = p.name
-                    if (!laneMap.containsKey(pName)) {
-                        laneMap[pName] = if (p == commit.parents.firstOrNull()) lane else nextLane++ % 6
+            val repo = git.repository
+            val headId = runCatching { repo.resolve(org.eclipse.jgit.lib.Constants.HEAD)?.name }.getOrNull()
+
+            val branchByCommit = LinkedHashMap<String, MutableList<String>>()
+            runCatching {
+                git.branchList()
+                    .setListMode(org.eclipse.jgit.api.ListBranchCommand.ListMode.ALL)
+                    .call()
+                    .forEach { ref ->
+                        val targetId = (repo.refDatabase.peel(ref).peeledObjectId ?: ref.objectId)?.name ?: return@forEach
+                        val shortRef = ref.name
+                            .removePrefix("refs/heads/")
+                            .removePrefix("refs/remotes/")
+                        if (shortRef != "HEAD") {
+                            branchByCommit.getOrPut(targetId) { mutableListOf() }.add(shortRef)
+                        }
                     }
-                    pName.take(7)
+            }
+
+            val tagByCommit = LinkedHashMap<String, MutableList<String>>()
+            runCatching {
+                git.tagList().call().forEach { ref ->
+                    val targetId = (repo.refDatabase.peel(ref).peeledObjectId ?: ref.objectId)?.name ?: return@forEach
+                    tagByCommit.getOrPut(targetId) { mutableListOf() }.add(ref.name.removePrefix("refs/tags/"))
                 }
+            }
+
+            val commits: List<RevCommit> = runCatching {
+                git.log().all().setMaxCount(maxCount).call().toList()
+            }.getOrElse {
+                runCatching { git.log().setMaxCount(maxCount).call().toList() }.getOrDefault(emptyList())
+            }.sortedByDescending { it.commitTime }
+
+            val rawInputs = commits.map { commit ->
+                val full = commit.name
                 val hasSig = runCatching {
-                    val loader = git.repository.open(commit.id)
+                    val loader = repo.open(commit.id)
                     val raw = String(loader.bytes, Charsets.ISO_8859_1)
                     raw.contains("\ngpgsig ") || raw.contains("-----BEGIN PGP SIGNATURE-----")
                 }.getOrDefault(false)
-                nodes.add(
-                    CommitDagNode(
-                        shortId = full.take(7),
-                        fullId = full,
-                        message = commit.shortMessage,
-                        author = commit.authorIdent?.name ?: "unknown",
-                        lane = lane,
-                        parentShortIds = parents,
-                        hasGpgSignature = hasSig,
-                        timestampMs = commit.commitTime * 1000L
-                    )
+                Triple(commit, hasSig, full == headId)
+            }
+
+            val laneAssignments = allocateCommitLanes(
+                rawInputs.map { (c, _, _) -> c.name to c.parents.map { it.name } }
+            )
+
+            rawInputs.mapIndexed { idx, (commit, hasSig, isHead) ->
+                val full = commit.name
+                CommitDagNode(
+                    shortId = full.take(7),
+                    fullId = full,
+                    message = commit.shortMessage,
+                    author = commit.authorIdent?.name ?: "unknown",
+                    lane = laneAssignments.getOrElse(idx) { 0 },
+                    parentShortIds = commit.parents.map { it.name.take(7) },
+                    hasGpgSignature = hasSig,
+                    timestampMs = commit.commitTime * 1000L,
+                    parentFullIds = commit.parents.map { it.name },
+                    branchLabels = branchByCommit[full]?.distinct().orEmpty(),
+                    tagLabels = tagByCommit[full]?.distinct().orEmpty(),
+                    isHead = isHead
                 )
             }
-            nodes
         }
     }.getOrDefault(emptyList())
+
+    /** Pure-Kotlin deterministic lane allocator for parent-child commit DAG graphs. */
+    fun allocateCommitLanes(commitsWithParents: List<Pair<String, List<String>>>): List<Int> {
+        val activeLanes = mutableListOf<String?>()
+        return commitsWithParents.map { (commitId, parents) ->
+            val existingIdx = activeLanes.indexOf(commitId)
+            val lane = if (existingIdx >= 0) {
+                existingIdx
+            } else {
+                val emptySlot = activeLanes.indexOfFirst { it == null }
+                if (emptySlot >= 0) {
+                    activeLanes[emptySlot] = commitId
+                    emptySlot
+                } else {
+                    activeLanes.add(commitId)
+                    activeLanes.lastIndex
+                }
+            }
+
+            // Replace current commit slot with first parent (or clear if root commit)
+            val primaryParent = parents.firstOrNull()
+            if (primaryParent != null) {
+                val dupIdx = activeLanes.indexOf(primaryParent)
+                if (dupIdx >= 0 && dupIdx != lane) {
+                    if (dupIdx < lane) {
+                        // Side branch converging back onto lower primary trunk lane
+                        activeLanes[lane] = null
+                    } else {
+                        // Keep trunk anchored on the lower lane index
+                        activeLanes[dupIdx] = null
+                        activeLanes[lane] = primaryParent
+                    }
+                } else {
+                    activeLanes[lane] = primaryParent
+                }
+            } else {
+                activeLanes[lane] = null
+            }
+
+            // Allocate lanes for secondary (merge) parents
+            parents.drop(1).forEach { mergeParent ->
+                if (!activeLanes.contains(mergeParent)) {
+                    val freeSlot = activeLanes.indexOfFirst { it == null }
+                    if (freeSlot >= 0) activeLanes[freeSlot] = mergeParent
+                    else activeLanes.add(mergeParent)
+                }
+            }
+
+            while (activeLanes.isNotEmpty() && activeLanes.last() == null) {
+                activeLanes.removeAt(activeLanes.lastIndex)
+            }
+            lane.coerceAtMost(5)
+        }
+    }
+
+    /** Pure-Kotlin row-by-row Bezier rail topology for seamless Graph Canvas rendering. */
+    fun computeGraphRowTopologies(nodes: List<CommitDagNode>): List<GraphRowTopology> {
+        if (nodes.isEmpty()) return emptyList()
+        val indexByFull = nodes.mapIndexed { idx, n -> n.fullId to idx }.toMap()
+        val indexByShort = nodes.mapIndexed { idx, n -> n.shortId to idx }.toMap()
+        val laneByIdx = nodes.map { it.lane.coerceIn(0, 5) }
+
+        val edges = mutableListOf<Triple<Int, Int, Int>>() // (childIdx, parentIdx, childLane)
+        nodes.forEachIndexed { childIdx, node ->
+            val parentTargets = if (node.parentFullIds.isNotEmpty()) {
+                node.parentFullIds.mapNotNull { indexByFull[it] }
+            } else {
+                node.parentShortIds.mapNotNull { indexByShort[it] }
+            }
+            parentTargets.forEach { pIdx ->
+                if (pIdx > childIdx) {
+                    edges.add(Triple(childIdx, pIdx, laneByIdx[childIdx]))
+                }
+            }
+        }
+
+        val maxLaneOverall = (laneByIdx.maxOrNull() ?: 0).coerceAtMost(5)
+        return nodes.indices.map { rowIdx ->
+            val myLane = laneByIdx[rowIdx]
+            val incomingLanes = edges
+                .filter { (_, pIdx, _) -> pIdx == rowIdx }
+                .map { (cIdx, _, _) -> laneByIdx[cIdx] }
+                .distinct()
+            val outgoingLanes = edges
+                .filter { (cIdx, _, _) -> cIdx == rowIdx }
+                .map { (_, pIdx, _) -> laneByIdx[pIdx] }
+                .distinct()
+            val passingTop = edges
+                .filter { (cIdx, pIdx, _) -> cIdx < rowIdx && pIdx > rowIdx }
+                .map { (_, _, cLane) -> cLane }
+                .distinct()
+            val passingBottom = edges
+                .filter { (cIdx, pIdx, _) -> cIdx < rowIdx && pIdx > rowIdx }
+                .map { (cIdx, pIdx, _) -> if (pIdx == rowIdx + 1) laneByIdx[pIdx] else laneByIdx[cIdx] }
+                .distinct()
+            GraphRowTopology(
+                commitLane = myLane,
+                passingTopLanes = passingTop,
+                passingBottomLanes = passingBottom,
+                incomingFromLanes = incomingLanes,
+                outgoingToLanes = outgoingLanes,
+                maxLaneInWindow = maxLaneOverall
+            )
+        }
+    }
 
     /** Feature 67: Per-line JGit blame annotations. */
     fun computeBlame(repoDir: File, relativePath: String, maxLines: Int = 150): List<BlameLine> = runCatching {
@@ -186,7 +344,7 @@ object EnterpriseGitExtras {
         return list
     }
 
-    /** Feature 69: Merge conflict marker parser. */
+    /** Feature 69: Merge conflict marker parser (supports standard and diff3 base sections). */
     fun extractMergeConflicts(content: String, filePath: String): List<MergeConflictBlock> {
         val lines = content.lines()
         val blocks = mutableListOf<MergeConflictBlock>()
@@ -194,24 +352,46 @@ object EnterpriseGitExtras {
         while (i < lines.size) {
             if (lines[i].startsWith("<<<<<<<")) {
                 val start = i + 1
+                val oursLabel = lines[i].removePrefix("<<<<<<<").trim().ifBlank { "HEAD" }
                 val ours = mutableListOf<String>()
+                val base = mutableListOf<String>()
                 val theirs = mutableListOf<String>()
-                var inTheirs = false
+                var section = 0 // 0=ours, 1=base, 2=theirs
+                var theirsLabel = "Incoming"
                 i++
                 while (i < lines.size && !lines[i].startsWith(">>>>>>>")) {
-                    if (lines[i].startsWith("=======")) inTheirs = true
-                    else if (inTheirs) theirs.add(lines[i])
-                    else ours.add(lines[i])
+                    when {
+                        lines[i].startsWith("|||||||") -> section = 1
+                        lines[i].startsWith("=======") -> section = 2
+                        section == 0 -> ours.add(lines[i])
+                        section == 1 -> base.add(lines[i])
+                        else -> theirs.add(lines[i])
+                    }
                     i++
                 }
-                blocks.add(MergeConflictBlock(filePath, start, ours.joinToString("\n"), theirs.joinToString("\n")))
+                if (i < lines.size && lines[i].startsWith(">>>>>>>")) {
+                    theirsLabel = lines[i].removePrefix(">>>>>>>").trim().ifBlank { "Incoming" }
+                }
+                val endLine = (i + 1).coerceAtLeast(start)
+                blocks.add(
+                    MergeConflictBlock(
+                        filePath = filePath,
+                        startLine = start,
+                        ours = ours.joinToString("\n"),
+                        theirs = theirs.joinToString("\n"),
+                        base = base.joinToString("\n"),
+                        oursLabel = oursLabel,
+                        theirsLabel = theirsLabel,
+                        endLine = endLine
+                    )
+                )
             }
             i++
         }
         return blocks
     }
 
-    enum class ConflictResolution { OURS, THEIRS, BOTH }
+    enum class ConflictResolution { OURS, THEIRS, BOTH, THEIRS_THEN_OURS }
 
     /** Resolve the Nth conflict marker block inside file content cleanly. */
     fun resolveMergeConflictBlock(
@@ -228,13 +408,16 @@ object EnterpriseGitExtras {
                 val ours = mutableListOf<String>()
                 val theirs = mutableListOf<String>()
                 val raw = mutableListOf(lines[i])
-                var inTheirs = false
+                var section = 0
                 i++
                 while (i < lines.size && !lines[i].startsWith(">>>>>>>")) {
                     raw.add(lines[i])
-                    if (lines[i].startsWith("=======")) inTheirs = true
-                    else if (inTheirs) theirs.add(lines[i])
-                    else ours.add(lines[i])
+                    when {
+                        lines[i].startsWith("|||||||") -> section = 1
+                        lines[i].startsWith("=======") -> section = 2
+                        section == 0 -> ours.add(lines[i])
+                        section == 2 -> theirs.add(lines[i])
+                    }
                     i++
                 }
                 if (i < lines.size) raw.add(lines[i])
@@ -246,6 +429,45 @@ object EnterpriseGitExtras {
                             out.addAll(ours)
                             out.addAll(theirs)
                         }
+                        ConflictResolution.THEIRS_THEN_OURS -> {
+                            out.addAll(theirs)
+                            out.addAll(ours)
+                        }
+                    }
+                } else {
+                    out.addAll(raw)
+                }
+                blockIdx++
+            } else {
+                out.add(lines[i])
+            }
+            i++
+        }
+        return out.joinToString("\n")
+    }
+
+    /** Resolve the Nth conflict marker block using custom edited text. */
+    fun resolveMergeConflictCustom(
+        content: String,
+        targetBlockIndex: Int,
+        customReplacement: String
+    ): String {
+        val lines = content.lines()
+        val out = mutableListOf<String>()
+        var i = 0
+        var blockIdx = 0
+        while (i < lines.size) {
+            if (lines[i].startsWith("<<<<<<<")) {
+                val raw = mutableListOf(lines[i])
+                i++
+                while (i < lines.size && !lines[i].startsWith(">>>>>>>")) {
+                    raw.add(lines[i])
+                    i++
+                }
+                if (i < lines.size) raw.add(lines[i])
+                if (blockIdx == targetBlockIndex) {
+                    if (customReplacement.isNotEmpty()) {
+                        out.addAll(customReplacement.lines())
                     }
                 } else {
                     out.addAll(raw)

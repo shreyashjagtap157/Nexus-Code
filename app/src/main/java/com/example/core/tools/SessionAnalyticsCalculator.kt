@@ -14,10 +14,23 @@ data class ProviderUsageBreakdown(
     val inputTokens: Int,
     val outputTokens: Int,
     val reasoningTokens: Int,
-    val estimatedCostUsd: Double
+    val estimatedCostUsd: Double,
+    val inputCostUsd: Double = 0.0,
+    val outputCostUsd: Double = 0.0,
+    val isConfigured: Boolean = true
 ) {
     val totalTokens: Int get() = inputTokens + outputTokens + reasoningTokens
 }
+
+data class SessionUsagePoint(
+    val sessionId: String,
+    val title: String,
+    val providerLabel: String,
+    val totalTokens: Int,
+    val estimatedCostUsd: Double,
+    val stepCount: Int,
+    val updatedAtMs: Long
+)
 
 data class AnalyticsSnapshot(
     val totalSessions: Int,
@@ -30,31 +43,16 @@ data class AnalyticsSnapshot(
     val totalUndos: Int,
     val estimatedTotalCostUsd: Double,
     val byProvider: List<ProviderUsageBreakdown>,
-    val activeSessionsWithUsage: List<TaskSession>
+    val activeSessionsWithUsage: List<TaskSession>,
+    val sessionTrend: List<SessionUsagePoint> = emptyList()
 ) {
     val totalTokens: Int get() = totalInputTokens + totalOutputTokens + totalReasoningTokens
 }
 
 object SessionAnalyticsCalculator {
 
-    fun defaultRateFor(provider: ProviderProfile): ProviderPricingRate {
-        val url = provider.baseUrl.lowercase()
-        val model = provider.modelName.lowercase()
-        return when {
-            url.contains("localhost") || url.contains("127.0.0.1") || url.contains("10.0.2.2") || url.contains("192.168.") ->
-                ProviderPricingRate(0.0, 0.0)
-            model.contains("opus") -> ProviderPricingRate(15.0, 75.0)
-            model.contains("sonnet") -> ProviderPricingRate(3.0, 15.0)
-            model.contains("haiku") -> ProviderPricingRate(0.8, 4.0)
-            model.contains("gpt-4.1-mini") || model.contains("gpt-4o-mini") -> ProviderPricingRate(0.4, 1.6)
-            model.contains("gpt-4.1") || model.contains("gpt-4o") -> ProviderPricingRate(2.0, 8.0)
-            model.contains("o3") || model.contains("o4") -> ProviderPricingRate(2.0, 8.0)
-            model.contains("gemini") && model.contains("flash") -> ProviderPricingRate(0.15, 0.6)
-            model.contains("gemini") -> ProviderPricingRate(1.25, 10.0)
-            model.contains("deepseek") -> ProviderPricingRate(0.27, 1.1)
-            else -> ProviderPricingRate(1.0, 3.0)
-        }
-    }
+    fun defaultRateFor(provider: ProviderProfile): ProviderPricingRate =
+        EndpointCostEstimator.resolveRateByModel(provider.modelName, provider.baseUrl)
 
     fun compute(
         sessions: List<TaskSession>,
@@ -63,16 +61,21 @@ object SessionAnalyticsCalculator {
         customRates: Map<String, ProviderPricingRate>
     ): AnalyticsSnapshot {
         val providerMap = providers.associateBy { it.id }
-
         val grouped = sessions.groupBy { it.providerId }
-        val breakdowns = grouped.map { (pid, list) ->
+        val allProviderIds = (providers.map { it.id } + grouped.keys).distinct()
+
+        val breakdowns = allProviderIds.map { pid ->
+            val list = grouped[pid].orEmpty()
             val p = providerMap[pid]
             val rate = customRates[pid] ?: p?.let { defaultRateFor(it) } ?: ProviderPricingRate(0.0, 0.0)
             val inTok = list.sumOf { it.usage.inputTokens }
             val outTok = list.sumOf { it.usage.outputTokens }
             val reasTok = list.sumOf { it.usage.reasoningTokens }
-            val cost = (inTok / 1_000_000.0) * rate.inputPerMillionUsd +
-                ((outTok + reasTok) / 1_000_000.0) * rate.outputPerMillionUsd
+            val cachedTok = list.sumOf { it.usage.cachedTokens.coerceIn(0, it.usage.inputTokens.coerceAtLeast(0)) }
+            val uncachedIn = (inTok - cachedTok).coerceAtLeast(0)
+            val inCost = (uncachedIn / 1_000_000.0) * rate.inputPerMillionUsd +
+                (cachedTok / 1_000_000.0) * (rate.inputPerMillionUsd * 0.25)
+            val outCost = ((outTok + reasTok) / 1_000_000.0) * rate.outputPerMillionUsd
             ProviderUsageBreakdown(
                 providerId = pid,
                 label = p?.displayName ?: "Unlinked Provider",
@@ -81,9 +84,35 @@ object SessionAnalyticsCalculator {
                 inputTokens = inTok,
                 outputTokens = outTok,
                 reasoningTokens = reasTok,
-                estimatedCostUsd = cost
+                estimatedCostUsd = inCost + outCost,
+                inputCostUsd = inCost,
+                outputCostUsd = outCost,
+                isConfigured = p != null
             )
-        }.sortedByDescending { it.totalTokens }
+        }.sortedWith(
+            compareByDescending<ProviderUsageBreakdown> { it.totalTokens }
+                .thenByDescending { it.estimatedCostUsd }
+                .thenBy { it.label.lowercase() }
+        )
+
+        val trend = sessions
+            .filter { it.usage.totalTokens > 0 || it.stepCount > 0 }
+            .sortedBy { it.updatedAtMs }
+            .takeLast(12)
+            .map { sess ->
+                val p = providerMap[sess.providerId]
+                val rate = customRates[sess.providerId] ?: p?.let { defaultRateFor(it) } ?: ProviderPricingRate(0.0, 0.0)
+                val cost = EndpointCostEstimator.estimateUsageCostUsd(sess.usage, rate)
+                SessionUsagePoint(
+                    sessionId = sess.id,
+                    title = sess.title,
+                    providerLabel = p?.displayName ?: "Provider",
+                    totalTokens = sess.usage.totalTokens,
+                    estimatedCostUsd = cost,
+                    stepCount = sess.stepCount,
+                    updatedAtMs = sess.updatedAtMs
+                )
+            }
 
         return AnalyticsSnapshot(
             totalSessions = sessions.size,
@@ -98,7 +127,8 @@ object SessionAnalyticsCalculator {
             byProvider = breakdowns,
             activeSessionsWithUsage = sessions.filter { it.usage.totalTokens > 0 }
                 .sortedByDescending { it.usage.totalTokens }
-                .take(8)
+                .take(8),
+            sessionTrend = trend
         )
     }
 

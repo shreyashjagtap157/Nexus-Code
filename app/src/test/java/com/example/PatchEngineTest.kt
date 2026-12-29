@@ -1,10 +1,14 @@
 package com.example
 
+import com.example.core.model.DiffHunk
+import com.example.core.model.DiffLine
+import com.example.core.model.DiffLineKind
 import com.example.core.model.HunkDecision
 import com.example.core.tools.DiffEngine
 import com.example.core.tools.PatchEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,5 +99,66 @@ class PatchEngineTest {
         assertTrue(partial.contains("TWO"))
         assertTrue(partial.contains("10"))
         assertFalse(partial.contains("TEN"))
+    }
+
+    @Test
+    fun pairHunkForSplitView_alignsContextAndAsymmetricEdits() {
+        val hunk = DiffHunk(
+            index = 0,
+            header = "@@ -1,4 +1,5 @@",
+            oldStart = 1,
+            oldCount = 4,
+            newStart = 1,
+            newCount = 5,
+            lines = listOf(
+                DiffLine(DiffLineKind.CONTEXT, "val a = 1", oldLineNumber = 1, newLineNumber = 1),
+                DiffLine(DiffLineKind.REMOVE, "val b = 2", oldLineNumber = 2, newLineNumber = null),
+                DiffLine(DiffLineKind.ADD, "val b = 20", oldLineNumber = null, newLineNumber = 2),
+                DiffLine(DiffLineKind.ADD, "val extra = 99", oldLineNumber = null, newLineNumber = 3),
+                DiffLine(DiffLineKind.CONTEXT, "val c = 3", oldLineNumber = 3, newLineNumber = 4)
+            )
+        )
+
+        val rows = DiffEngine.pairHunkForSplitView(hunk)
+        assertEquals(4, rows.size)
+
+        // Row 0: context on both sides
+        assertEquals(1, rows[0].left?.lineNumber)
+        assertEquals("val a = 1", rows[0].left?.text)
+        assertEquals(1, rows[0].right?.lineNumber)
+        assertEquals(DiffLineKind.CONTEXT, rows[0].right?.kind)
+
+        // Row 1: paired replacement
+        assertEquals(2, rows[1].left?.lineNumber)
+        assertEquals(DiffLineKind.REMOVE, rows[1].left?.kind)
+        assertEquals(2, rows[1].right?.lineNumber)
+        assertEquals(DiffLineKind.ADD, rows[1].right?.kind)
+
+        // Row 2: extra added line has null left filler
+        assertNull(rows[2].left)
+        assertEquals(3, rows[2].right?.lineNumber)
+        assertEquals("val extra = 99", rows[2].right?.text)
+
+        // Row 3: trailing context preserves distinct old/new line numbers
+        assertEquals(3, rows[3].left?.lineNumber)
+        assertEquals(4, rows[3].right?.lineNumber)
+    }
+
+    @Test
+    fun pairHunkForSplitView_handlesMoreDeletesThanAddsAndPureBlocks() {
+        val orig = "keep\ndel1\ndel2\ndel3\ntail\n"
+        val proposed = "keep\nrepl1\ntail\n"
+        val (_, hunks) = DiffEngine.generateUnifiedDiff("Sample.kt", orig, proposed, contextLines = 1)
+        assertEquals(1, hunks.size)
+
+        val rows = DiffEngine.pairHunkForSplitView(hunks.first())
+        // keep + 3 rows for edit block (del1/repl1, del2/null, del3/null) + tail = 5
+        assertEquals(5, rows.size)
+        assertEquals("del1", rows[1].left?.text)
+        assertEquals("repl1", rows[1].right?.text)
+        assertEquals("del2", rows[2].left?.text)
+        assertNull(rows[2].right)
+        assertEquals("del3", rows[3].left?.text)
+        assertNull(rows[3].right)
     }
 }

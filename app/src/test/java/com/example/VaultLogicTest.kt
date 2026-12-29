@@ -75,4 +75,15 @@ class VaultLogicTest {
         repeat(20) { i -> buckets = VaultLogic.appendQuotaBucket(buckets, i.toLong()) }
         assertEquals(VaultLogic.MAX_QUOTA_BUCKETS, buckets.size)
     }
+
+    @Test
+    fun selectNextKeyId_skipsQuotaExhaustedSlotWhenFallbackHasQuota() {
+        val slots = listOf(
+            VaultCredentialMeta("k1", "p1", "Primary", "sk-…1111", KeySlotStatus.ACTIVE, monthlyTokenQuota = 1000L, tokensUsed = 1000L),
+            VaultCredentialMeta("k2", "p1", "Reserve", "sk-…2222", KeySlotStatus.STANDBY, monthlyTokenQuota = 5000L, tokensUsed = 250L)
+        )
+        assertEquals("k2", VaultLogic.selectNextKeyId(slots, KeyRotationPolicy.MANUAL))
+        assertEquals("k2", VaultLogic.selectNextKeyId(slots, KeyRotationPolicy.FAILOVER_ON_ERROR))
+        assertEquals("k2", VaultLogic.selectNextKeyId(slots, KeyRotationPolicy.LEAST_USED))
+    }
 }

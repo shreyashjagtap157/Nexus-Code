@@ -98,7 +98,7 @@ object TestRunnerEngine {
                     if (f.name !in skipDirs) walk(f)
                 } else {
                     val rel = runCatching { f.relativeTo(workspaceRoot).path.replace('\\', '/') }.getOrNull() ?: continue
-                    val safeFile = if (guard != null) runCatching { guard.resolveExisting(rel) }.getOrNull() else f
+                    val safeFile = if (guard != null) runCatching<File> { guard.resolve(rel) }.getOrNull() else f
                     if (safeFile == null || !safeFile.isFile || safeFile.length() > 300_000L) continue
                     val ext = safeFile.extension.lowercase(Locale.ROOT)
                     if (ext in setOf("kt", "java", "py", "js", "ts", "mjs", "go", "rs")) {
@@ -287,6 +287,53 @@ object TestRunnerEngine {
     }
 
     /**
+     * Selects workspace verification checks and unit tests impacted by [modifiedPaths].
+     * Matches tests directly in modified files as well as companion test suites sharing a stem.
+     */
+    fun selectImpactedTests(
+        modifiedPaths: Set<String>,
+        allTests: List<TestCaseItem>
+    ): List<TestCaseItem> {
+        if (modifiedPaths.isEmpty()) return allTests
+        val normalizedMods = modifiedPaths.map { it.replace('\\', '/').trimStart('/') }.toSet()
+        val modStems = normalizedMods.map { path ->
+            path.substringAfterLast('/').substringBeforeLast('.')
+                .removeSuffix("Test").removeSuffix("Tests").removeSuffix("_test").removePrefix("test_")
+                .lowercase(Locale.ROOT)
+        }.filter { it.length >= 2 }.toSet()
+
+        val exts = normalizedMods.map { it.substringAfterLast('.', "").lowercase(Locale.ROOT) }.toSet()
+        val hasCode = exts.any { it in setOf("kt", "java", "py", "js", "ts", "mjs", "go", "rs", "c", "cpp") }
+        val hasSchema = exts.any { it in setOf("json", "xml", "yaml", "yml") }
+
+        val unitTests = allTests.filter { it.kind.name.startsWith("UNIT_") }
+        val impactedUnitTests = unitTests.filter { t ->
+            val tPath = t.filePath.replace('\\', '/')
+            val tStem = tPath.substringAfterLast('/').substringBeforeLast('.')
+                .removeSuffix("Test").removeSuffix("Tests").removeSuffix("_test").removePrefix("test_")
+                .lowercase(Locale.ROOT)
+            tPath in normalizedMods || tStem in modStems
+        }.ifEmpty {
+            // If no filename stem paired, run unit tests whose extension matches the modified language
+            unitTests.filter { t ->
+                val tExt = t.filePath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                tExt in exts
+            }.ifEmpty { unitTests.take(20) }
+        }
+
+        val impactedChecks = allTests.filter { c ->
+            when (c.kind) {
+                TestKind.CHECK_SYNTAX -> hasCode || modifiedPaths.isEmpty()
+                TestKind.CHECK_SCHEMA -> hasSchema || modifiedPaths.isEmpty()
+                TestKind.CHECK_SECURITY -> hasCode
+                TestKind.CHECK_COVERAGE -> true
+                else -> false
+            }
+        }
+        return (impactedChecks + impactedUnitTests).distinctBy { it.id }
+    }
+
+    /**
      * Runs the requested subset of tests (supports single-test rerun & rerun-failed) and
      * streams live logs and status updates over a cold Kotlin Flow.
      */
@@ -422,9 +469,9 @@ object TestRunnerEngine {
             currentCoroutineContext().ensureActive()
             val rel = f.relativeTo(root).path.replace('\\', '/')
             val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-            val res = AnalysisTools.validateByExtension(rel, text)
+            val res = SyntaxValidator.validateByExtension(rel, text)
             if (res != null && !res.valid) {
-                val msg = "$rel:1: [SCHEMA] ${res.summary}"
+                val msg = "$rel:1: [SCHEMA] ${res.message}"
                 errors += msg
                 log(msg, true)
             }
@@ -526,7 +573,7 @@ object TestRunnerEngine {
                 summary = "Enable '$binary' in Settings → Allowed Commands."
             )
         }
-        val safeTarget = runCatching { PathGuard(workspaceRoot).resolveExisting(item.filePath) }.getOrNull()
+        val safeTarget = runCatching<File> { PathGuard(workspaceRoot).resolve(item.filePath) }.getOrNull()
         if (safeTarget == null || !safeTarget.isFile) {
             log("[error] Test path rejected by workspace path guard: ${item.filePath}", true)
             return item.copy(status = TestStatus.FAILED, summary = "Test file outside workspace root or missing.")

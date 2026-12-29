@@ -37,7 +37,7 @@ class WorkspaceRepository(
             """
             # Starter Kotlin Project
 
-            This is a local starter workspace created by **Anvil Code** so you can explore the file tree,
+            This is a local starter workspace created by **Nexus Code** so you can explore the file tree,
             syntax-highlighted editor, diff reviewer, search tools, and agent workflow right away.
 
             ## Next Steps
@@ -85,7 +85,7 @@ class WorkspaceRepository(
 
             fun main() {
                 val greeter = Greeter("Welcome")
-                println(greeter.greet("Anvil Code"))
+                println(greeter.greet("Nexus Code"))
             }
             """.trimIndent() + "\n"
         )
@@ -272,6 +272,12 @@ class WorkspaceRepository(
         } else workspace
     }
 
+    suspend fun setRemoteGitEnabled(workspace: Workspace, enabled: Boolean): Workspace {
+        val updated = workspace.copy(remoteGitEnabled = enabled)
+        with(EntityMappers) { workspaceDao.upsert(updated.toEntity()) }
+        return updated
+    }
+
     suspend fun touchWorkspace(workspace: Workspace) {
         with(EntityMappers) { workspaceDao.upsert(workspace.copy(lastOpenedAtMs = System.currentTimeMillis()).toEntity()) }
     }
@@ -290,8 +296,8 @@ class WorkspaceRepository(
                             git.add().addFilepattern(".").call()
                             git.commit()
                                 .setMessage("Initial commit from ${template.label} template")
-                                .setAuthor("Anvil Code", "local@anvil.dev")
-                                .setCommitter("Anvil Code", "local@anvil.dev")
+                                .setAuthor("Nexus Code", "local@nexus.dev")
+                                .setCommitter("Nexus Code", "local@nexus.dev")
                                 .call()
                         }
                     }

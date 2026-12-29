@@ -169,7 +169,7 @@ fun CodeReplPanel(
             title = { Text("Run with ${lang.label}?") },
             text = {
                 Text(
-                    "This runs inside Anvil Code's app sandbox using the device binary '${lang.runtimeBinary}'. " +
+                    "This runs inside Nexus Code's app sandbox using the device binary '${lang.runtimeBinary}'. " +
                         "It executes in an auto-cleaned temp directory with a 10s timeout and cannot access other apps' data.",
                     style = MaterialTheme.typography.bodySmall
                 )

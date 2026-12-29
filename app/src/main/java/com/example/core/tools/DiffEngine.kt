@@ -5,10 +5,81 @@ import com.example.core.model.DiffLine
 import com.example.core.model.DiffLineKind
 import com.example.core.model.HunkDecision
 
+data class SplitDiffCell(
+    val lineNumber: Int?,
+    val text: String,
+    val kind: DiffLineKind
+)
+
+data class SplitDiffRow(
+    val left: SplitDiffCell?,
+    val right: SplitDiffCell?
+)
+
 /**
  * Pure-Kotlin LCS unified diff engine with hunk parsing and per-hunk accept/reject reconstruction.
  */
 object DiffEngine {
+
+    /**
+     * Pairs contiguous REMOVE and ADD lines inside a [DiffHunk] row-by-row so old (left) and new
+     * (right) code versions align horizontally in a side-by-side split diff view.
+     */
+    fun pairHunkForSplitView(hunk: DiffHunk): List<SplitDiffRow> {
+        val rows = mutableListOf<SplitDiffRow>()
+        val pendingRemoves = mutableListOf<DiffLine>()
+        val pendingAdds = mutableListOf<DiffLine>()
+
+        fun flushPending() {
+            val count = maxOf(pendingRemoves.size, pendingAdds.size)
+            for (i in 0 until count) {
+                val rem = pendingRemoves.getOrNull(i)
+                val add = pendingAdds.getOrNull(i)
+                rows.add(
+                    SplitDiffRow(
+                        left = rem?.let { SplitDiffCell(it.oldLineNumber, it.text, DiffLineKind.REMOVE) },
+                        right = add?.let { SplitDiffCell(it.newLineNumber, it.text, DiffLineKind.ADD) }
+                    )
+                )
+            }
+            pendingRemoves.clear()
+            pendingAdds.clear()
+        }
+
+        for (line in hunk.lines) {
+            when (line.kind) {
+                DiffLineKind.CONTEXT -> {
+                    flushPending()
+                    rows.add(
+                        SplitDiffRow(
+                            left = SplitDiffCell(line.oldLineNumber, line.text, DiffLineKind.CONTEXT),
+                            right = SplitDiffCell(line.newLineNumber, line.text, DiffLineKind.CONTEXT)
+                        )
+                    )
+                }
+                DiffLineKind.HEADER -> {
+                    flushPending()
+                    rows.add(
+                        SplitDiffRow(
+                            left = SplitDiffCell(null, line.text, DiffLineKind.HEADER),
+                            right = SplitDiffCell(null, line.text, DiffLineKind.HEADER)
+                        )
+                    )
+                }
+                DiffLineKind.REMOVE -> {
+                    if (pendingAdds.isNotEmpty()) {
+                        flushPending()
+                    }
+                    pendingRemoves.add(line)
+                }
+                DiffLineKind.ADD -> {
+                    pendingAdds.add(line)
+                }
+            }
+        }
+        flushPending()
+        return rows
+    }
 
     private sealed class EditOp {
         data class Equal(val line: String, val oldIdx: Int, val newIdx: Int) : EditOp()

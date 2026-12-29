@@ -10,9 +10,9 @@ import com.example.core.storage.ChangeJournalService
 import com.example.core.storage.RoomJournalRepository
 import com.example.core.storage.SecretVault
 import com.example.core.storage.WorkspaceRepository
+import com.example.core.tools.EndpointSessionTelemetryTracker
 import com.example.core.tools.JGitManager
 import com.example.core.tools.WorkspaceToolRegistry
-import kotlinx.coroutines.runBlocking
 
 class AppContainer(context: Context) {
     val database: AnvilDatabase = AnvilDatabase.getInstance(context)
@@ -22,12 +22,13 @@ class AppContainer(context: Context) {
     val journalRepo: RoomJournalRepository = RoomJournalRepository(database.journalDao())
     val journalService: ChangeJournalService = ChangeJournalService(journalRepo)
     val gitManager: JGitManager = JGitManager()
+    val telemetryTracker: EndpointSessionTelemetryTracker = EndpointSessionTelemetryTracker()
 
     val httpClientFactory: HttpClientFactory = HttpClientFactory(
         customCaLookup = { alias -> secretVault.getCustomCaPem(alias) },
-        globalAllowCleartextLocal = { runBlocking { preferences.current().allowCleartextLocalHosts } }
+        globalAllowCleartextLocal = { preferences.currentSync().allowCleartextLocalHosts }
     )
-    val providerRouter: ProviderRouter = ProviderRouter(httpClientFactory)
+    val providerRouter: ProviderRouter = ProviderRouter(httpClientFactory, telemetryTracker)
     val orchestrator = com.example.core.agent.MultiProviderOrchestrator(
         router = providerRouter,
         apiKeyLookup = { pid -> secretVault.getApiKey(pid) }

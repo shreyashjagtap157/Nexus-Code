@@ -2,13 +2,18 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import java.io.File
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,16 +24,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Biotech
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
@@ -85,6 +97,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,8 +111,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.core.model.SessionStatus
 import com.example.core.model.ThemeMode
+import com.example.core.tools.BudgetThresholdEvaluator
 import com.example.enterprise.CodeSnippet
 import com.example.ui.MainViewModel
+import com.example.ui.components.BudgetThresholdDialog
 import com.example.ui.components.CommandAction
 import com.example.ui.components.DiagnosticsReportDialog
 import com.example.ui.components.FloatingPillNavBar
@@ -109,9 +125,28 @@ import com.example.ui.components.OfflineBanner
 import com.example.ui.components.PillNavItem
 import com.example.ui.components.ProjectInstructionsDialog
 import com.example.ui.components.QuickOpenPaletteDialog
+import com.example.ui.components.RefactorAgentDialog
 import com.example.ui.components.StudioStatusBar
 import com.example.ui.components.TerminalDrawer
 import com.example.ui.components.TestRunnerPanel
+import com.example.ui.components.WorkspaceFindReplaceDialog
+import com.example.ui.components.WorkspaceSymbolSearchDialog
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import com.example.core.model.UiStylePreset
+import com.example.ui.components.GitBranchManagerDialog
+import com.example.ui.components.AiCodeRefactorWizardDialog
+import com.example.ui.components.AiLintAnalysisDialog
+import com.example.ui.components.AiUnitTestGeneratorDialog
+import com.example.ui.components.AppHapticTrigger
+import com.example.ui.components.ObsidianSpatialBackdrop
+import com.example.ui.components.performAppHaptic
+import com.example.ui.theme.LocalAnvilColors
+import com.example.ui.theme.LocalGlassThemeConfig
+import com.example.ui.theme.resolveAmbientGlowColor
+import com.example.ui.theme.resolveObsidianTintColor
+import com.example.ui.screens.AgentStreamScreen
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.EnterpriseScreen
 import com.example.ui.screens.FilesScreen
@@ -124,10 +159,13 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SnippetsScreen
 import com.example.ui.screens.TaskScreen
 import com.example.ui.theme.AnvilCodeTheme
+import com.example.ui.theme.isResolvedDarkTheme
+import kotlinx.coroutines.delay
 
 object AppRoutes {
     const val HOME = "home"
     const val TASK = "task"
+    const val STREAM = "stream"
     const val FILES = "files"
     const val REVIEW = "review"
     const val JOURNAL = "journal"
@@ -150,7 +188,19 @@ private data class NavDestination(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bootSettings = (application as? AnvilApplication)?.container?.preferences?.currentSync()
+        val initialIsDark = when (bootSettings?.themeMode) {
+            ThemeMode.LIGHT -> false
+            ThemeMode.DARK -> true
+            else -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val initialBarStyle = if (initialIsDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        enableEdgeToEdge(statusBarStyle = initialBarStyle, navigationBarStyle = initialBarStyle)
         setContent {
             AnvilCodeApp()
         }
@@ -161,6 +211,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val isStartupReady by vm.isStartupReady.collectAsStateWithLifecycle()
     val workspaces by vm.workspaces.collectAsStateWithLifecycle()
     val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val sessions by vm.sessions.collectAsStateWithLifecycle()
@@ -200,11 +251,37 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
     val pendingCommand by vm.pendingCommand.collectAsStateWithLifecycle()
     val terminalHistory by vm.terminalHistory.collectAsStateWithLifecycle()
     val isRunningTerminalCmd by vm.isRunningTerminalCmd.collectAsStateWithLifecycle()
+    val terminalCwdRel by vm.terminalCwdRel.collectAsStateWithLifecycle()
+    val terminalStreamingOutput by vm.terminalStreamingOutput.collectAsStateWithLifecycle()
+    val terminalActiveCommand by vm.terminalActiveCommand.collectAsStateWithLifecycle()
+    val aiLintByFile by vm.aiLintByFile.collectAsStateWithLifecycle()
+    val autoAiLintEnabled by vm.autoAiLintEnabled.collectAsStateWithLifecycle()
     val deviceBinaries by vm.deviceBinaries.collectAsStateWithLifecycle()
     val exportedPreview by vm.exportedPreview.collectAsStateWithLifecycle()
     val snippets by vm.snippets.collectAsStateWithLifecycle()
     val scratchpads by vm.scratchpads.collectAsStateWithLifecycle()
     val vaultState by vm.vaultState.collectAsStateWithLifecycle()
+    val workspaceReplacePreview by vm.workspaceReplacePreview.collectAsStateWithLifecycle()
+    val workspaceReplaceDiffReport by vm.workspaceReplaceDiffReport.collectAsStateWithLifecycle()
+    val isGeneratingReplaceDiff by vm.isGeneratingReplaceDiff.collectAsStateWithLifecycle()
+    val autoTestState by vm.autoTestState.collectAsStateWithLifecycle()
+    val refactorScanReport by vm.refactorScanReport.collectAsStateWithLifecycle()
+    val isScanningRefactor by vm.isScanningRefactor.collectAsStateWithLifecycle()
+    val isExecutingRefactorPlan by vm.isExecutingRefactorPlan.collectAsStateWithLifecycle()
+    val lastRefactorSummary by vm.lastRefactorSummary.collectAsStateWithLifecycle()
+    val pendingBudgetPrompt by vm.pendingBudgetPrompt.collectAsStateWithLifecycle()
+    val telemetryState by vm.telemetryState.collectAsStateWithLifecycle()
+    val monthToDateSpendUsd = remember(sessions, providers, settings.pricingRates) {
+        BudgetThresholdEvaluator.computeMonthToDateSpendUsd(sessions, providers, settings.pricingRates)
+    }
+
+    val view = LocalView.current
+    val composeHaptic = LocalHapticFeedback.current
+    LaunchedEffect(vm, settings.hapticFeedbackEnabled) {
+        vm.hapticEvents.collect { trigger ->
+            performAppHaptic(view, composeHaptic, trigger, settings.hapticFeedbackEnabled)
+        }
+    }
 
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -216,10 +293,29 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
     var showMoreSheet by remember { mutableStateOf(false) }
     var showTerminalDrawer by remember { mutableStateOf(false) }
     var showGlassThemeDialog by remember { mutableStateOf(false) }
+    var showRefactorAgentDialog by remember { mutableStateOf(false) }
     var showTestRunnerSheet by remember { mutableStateOf(false) }
+    var showWorkspaceFindReplace by remember { mutableStateOf(false) }
+    var showSymbolSearchDialog by remember { mutableStateOf(false) }
+    var showGitBranchDialog by remember { mutableStateOf(false) }
+    var showAiRefactorWizard by remember { mutableStateOf(false) }
+    var showAiLintDialog by remember { mutableStateOf(false) }
+    var showAiUnitTestDialog by remember { mutableStateOf(false) }
+    var wsFindInitialQuery by remember { mutableStateOf("") }
     var providersInitialTab by remember { mutableStateOf(0) }
 
     val context = LocalContext.current
+    val resolvedDark = isResolvedDarkTheme(settings.themeMode)
+    LaunchedEffect(resolvedDark) {
+        val activity = context as? ComponentActivity ?: return@LaunchedEffect
+        val style = if (resolvedDark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        activity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -259,6 +355,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
 
     val defaultProvider = providers.find { it.id == activeSession?.providerId }
         ?: providers.firstOrNull { it.isDefault }
+        ?: providers.find { it.id == settings.defaultProviderId }
         ?: providers.firstOrNull()
 
     val changedFilesCount = remember(gitState.status) {
@@ -281,11 +378,33 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
             add(CommandAction("nav_snippets", "Navigate", "Code Snippets & Scratchpad", icon = Icons.Outlined.Description) { navigateTo(AppRoutes.SNIPPETS) })
             add(CommandAction("nav_settings", "Navigate", "Settings", icon = Icons.Outlined.Settings) { navigateTo(AppRoutes.SETTINGS) })
 
-            add(CommandAction("act_terminal", "Utilities", "Open Sandboxed Terminal", icon = Icons.Outlined.Terminal) {
+            add(CommandAction("nav_stream", "Navigate", "Dedicated Agent & FS Stream", "Monitor steps, tool calls & file writes live", icon = Icons.Outlined.Terminal) {
+                navigateTo(AppRoutes.STREAM)
+            })
+            add(CommandAction("act_terminal", "Utilities", "Open Agent Stream & Terminal", "Live execution steps, FS edits & shell", icon = Icons.Outlined.Terminal) {
                 showTerminalDrawer = true
             })
             add(CommandAction("act_test_runner", "Utilities", "Open Interactive Test Runner", "Live logs, stack traces & failure reruns", icon = Icons.Outlined.Verified) {
                 showTestRunnerSheet = true
+            })
+            add(CommandAction("act_ws_find_replace", "Search", "Workspace Find & Replace (Diff Preview)", "Regex, whole word & per-file diff preview", shortcut = "Ctrl+Shift+H", icon = Icons.Outlined.FindReplace) {
+                wsFindInitialQuery = ""
+                showWorkspaceFindReplace = true
+            })
+            add(CommandAction("act_symbol_search", "Search", "Workspace Symbol Search", "Fast fuzzy jump to functions, classes & variables", shortcut = "Ctrl+T", icon = Icons.Outlined.Code) {
+                showSymbolSearchDialog = true
+            })
+            add(CommandAction("act_git_branches", "Git", "Git Branch Manager", "Switch branches, create new & view commit hashes", icon = Icons.Outlined.AccountTree) {
+                showGitBranchDialog = true
+            })
+            add(CommandAction("act_ai_refactor_wizard", "Refactor", "AI Code Refactoring Wizard", "Suggest clean-up, performance & idiomatic Kotlin", icon = Icons.Outlined.AutoFixHigh) {
+                showAiRefactorWizard = true
+            })
+            add(CommandAction("act_ai_lint", "Analysis", "Static Code Analysis & AI Quick-Fixes", "Run LLM lint on active file & apply quick-fixes", icon = Icons.Outlined.BugReport) {
+                showAiLintDialog = true
+            })
+            add(CommandAction("act_ai_unit_tests", "Testing", "AI Unit Test & Mock Generator", "Generate JUnit suites & mock data for Kotlin classes", icon = Icons.Outlined.Biotech) {
+                showAiUnitTestDialog = true
             })
             add(CommandAction("act_new_task", "Task", "Start New Coding Task", icon = Icons.Rounded.AutoAwesome) {
                 vm.startNewSession(); navigateTo(AppRoutes.TASK)
@@ -308,8 +427,12 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
             add(CommandAction("act_contrast", "Appearance", "Toggle High Contrast", "Current: ${if (settings.highContrast) "On" else "Off"}", icon = Icons.Outlined.Contrast) {
                 vm.updateSettings { it.copy(highContrast = !it.highContrast) }
             })
-            add(CommandAction("act_glass_theme", "Appearance", "Customize Spatial Glass Theme", "Blur, obsidian tint & hairline accent", icon = Icons.Outlined.Palette) {
+            add(CommandAction("act_glass_theme", "Appearance", "Nexus Code Theme, Glow & Font Studio", "Blur, ambient glow accents, hairlines & editor scale", icon = Icons.Outlined.Palette) {
                 showGlassThemeDialog = true
+            })
+            add(CommandAction("act_refactor_agent", "Refactor", "Autonomous Code Refactoring Agent", "Scan long methods, duplication & smells with 1-tap plans", icon = Icons.Outlined.CleaningServices) {
+                showRefactorAgentDialog = true
+                vm.scanWorkspaceForRefactoring()
             })
             add(CommandAction("act_shortcuts", "Help", "Keyboard Shortcuts", icon = Icons.Outlined.Keyboard) {
                 showShortcuts = true
@@ -370,8 +493,10 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
         dynamicColor = settings.dynamicColor,
         highContrast = settings.highContrast,
         stylePreset = settings.stylePreset,
-        glassTheme = settings.glassTheme
+        glassTheme = settings.glassTheme,
+        fontScalePercent = settings.fontScalePercent
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         if (showShortcuts) {
             KeyboardShortcutsDialog(onDismiss = { showShortcuts = false })
         }
@@ -380,16 +505,58 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 initialThemeMode = settings.themeMode,
                 initialStylePreset = settings.stylePreset,
                 initialConfig = settings.glassTheme,
-                onApply = { mode, preset, glass ->
+                initialEditorFontSizeSp = settings.editorFontSizeSp,
+                initialFontScalePercent = settings.fontScalePercent,
+                onApply = { mode, preset, glass, editorSp, uiScalePct ->
                     vm.updateSettings {
                         it.copy(
                             themeMode = mode,
                             stylePreset = preset,
-                            glassTheme = glass
+                            glassTheme = glass,
+                            editorFontSizeSp = editorSp,
+                            fontScalePercent = uiScalePct
                         )
                     }
                 },
                 onDismiss = { showGlassThemeDialog = false }
+            )
+        }
+        if (showRefactorAgentDialog) {
+            RefactorAgentDialog(
+                workspaceName = activeWorkspace?.name ?: "No Workspace",
+                hasProvider = providers.isNotEmpty(),
+                report = refactorScanReport,
+                isScanning = isScanningRefactor,
+                isExecuting = isExecutingRefactorPlan,
+                lastStatusMessage = lastRefactorSummary,
+                stagedPendingCount = pendingChanges.size,
+                onScan = { vm.scanWorkspaceForRefactoring() },
+                onExecutePlan = { plan ->
+                    vm.executeRefactorPlan(plan) {
+                        showRefactorAgentDialog = false
+                        navigateTo(AppRoutes.TASK)
+                    }
+                },
+                onExecuteAll = {
+                    vm.executeAllRefactorCleanups {
+                        showRefactorAgentDialog = false
+                        navigateTo(AppRoutes.TASK)
+                    }
+                },
+                onJumpToFile = { path, line ->
+                    showRefactorAgentDialog = false
+                    vm.openFile(path, line)
+                    navigateTo(AppRoutes.FILES)
+                },
+                onOpenReview = {
+                    showRefactorAgentDialog = false
+                    navigateTo(AppRoutes.REVIEW)
+                },
+                onOpenProviders = {
+                    showRefactorAgentDialog = false
+                    navigateTo(AppRoutes.PROVIDERS)
+                },
+                onDismiss = { showRefactorAgentDialog = false }
             )
         }
         if (showCommandPalette) {
@@ -397,6 +564,92 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 actions = commandActions,
                 recentFilePaths = quickOpenRecents,
                 onDismiss = { showCommandPalette = false }
+            )
+        }
+        if (showSymbolSearchDialog) {
+            WorkspaceSymbolSearchDialog(
+                workspaceRoot = activeWorkspace?.let { File(it.rootPath) },
+                onSelectSymbol = { path, line ->
+                    vm.openFile(path, line)
+                    navigateTo(AppRoutes.FILES)
+                },
+                onDismiss = { showSymbolSearchDialog = false }
+            )
+        }
+        if (showGitBranchDialog) {
+            GitBranchManagerDialog(
+                gitState = gitState,
+                onCheckoutBranch = { name, create -> vm.gitCheckoutBranch(name, create) },
+                onDismiss = { showGitBranchDialog = false }
+            )
+        }
+        if (showAiRefactorWizard) {
+            AiCodeRefactorWizardDialog(
+                initialCode = openFile?.content.orEmpty(),
+                filePath = openFile?.relativePath ?: "buffer.kt",
+                activeProvider = defaultProvider,
+                providerRouter = vm.providerRouter,
+                apiKeyLookup = { provId -> vm.resolveApiKey(provId) },
+                onApplyRefactor = { newCode ->
+                    vm.updateEditorContent(newCode)
+                    vm.emitHaptic(AppHapticTrigger.CODE_COMPLETION)
+                },
+                onDismiss = { showAiRefactorWizard = false }
+            )
+        }
+        if (showAiLintDialog) {
+            val lintTarget = openFile
+            AiLintAnalysisDialog(
+                filePath = lintTarget?.relativePath ?: "buffer.kt",
+                codeContent = lintTarget?.content.orEmpty(),
+                activeProvider = defaultProvider,
+                providerRouter = vm.providerRouter,
+                initialReport = lintTarget?.let { aiLintByFile[it.relativePath]?.report },
+                apiKeyLookup = { provId -> vm.resolveApiKey(provId) },
+                onApplyFix = { newCode ->
+                    if (lintTarget != null) vm.updateTabContent(lintTarget.relativePath, newCode)
+                    else vm.updateEditorContent(newCode)
+                    vm.emitHaptic(AppHapticTrigger.CODE_COMPLETION)
+                },
+                onReportUpdated = { updatedReport ->
+                    lintTarget?.let { vm.updateAiLintReport(it.relativePath, updatedReport) }
+                },
+                onDismiss = { showAiLintDialog = false }
+            )
+        }
+        if (showAiUnitTestDialog) {
+            val kotlinFiles = remember(fileTree) {
+                fileTree.filter { !it.isDirectory && (it.relativePath.endsWith(".kt") || it.relativePath.endsWith(".kts")) }
+                    .map { it.relativePath }
+            }
+            AiUnitTestGeneratorDialog(
+                initialCode = openFile?.content.orEmpty(),
+                initialFilePath = openFile?.relativePath ?: kotlinFiles.firstOrNull() ?: "Source.kt",
+                workspaceKotlinFiles = kotlinFiles,
+                onLoadWorkspaceFile = { rel -> vm.readWorkspaceFileText(rel) },
+                activeProvider = defaultProvider,
+                providerRouter = vm.providerRouter,
+                apiKeyLookup = { provId -> vm.resolveApiKey(provId) },
+                onStageTestFile = { relPath, code, rationale ->
+                    vm.stageGeneratedFileChange(relPath, code, rationale)
+                    navigateTo(AppRoutes.REVIEW)
+                },
+                onCreateTestFile = { relPath, code ->
+                    vm.createAndOpenGeneratedFile(relPath, code)
+                    navigateTo(AppRoutes.FILES)
+                },
+                onSaveSnippet = { title, code ->
+                    vm.addSnippet(
+                        CodeSnippet(
+                            title = title,
+                            language = "kotlin",
+                            category = "Tests",
+                            content = code
+                        )
+                    )
+                    vm.notifyUser("Saved test suite '$title' to Snippets.")
+                },
+                onDismiss = { showAiUnitTestDialog = false }
             )
         }
         if (showMoreSheet) {
@@ -415,6 +668,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 onOpenSnippets = { navigateTo(AppRoutes.SNIPPETS) },
                 onRunSelfTest = { vm.runOfflineAdapterSelfTest() },
                 onOpenTerminal = { showTerminalDrawer = true },
+                onOpenStream = { navigateTo(AppRoutes.STREAM) },
                 onOpenShortcuts = { showShortcuts = true },
                 onOpenSettings = { navigateTo(AppRoutes.SETTINGS) },
                 onToggleTheme = {
@@ -430,10 +684,32 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
         if (showTerminalDrawer) {
             TerminalDrawer(
                 workspaceName = activeWorkspace?.name ?: "app",
+                cwdRelative = terminalCwdRel,
                 allowedCommands = settings.allowedCommands,
                 history = terminalHistory,
                 isRunning = isRunningTerminalCmd,
+                activeCommand = terminalActiveCommand,
+                streamingOutput = terminalStreamingOutput,
+                pendingCommand = pendingCommand,
+                activeSession = activeSession,
+                activeMessages = activeMessages,
+                pendingChanges = pendingChanges,
+                journalEntries = journalEntries,
+                streamingText = streamingText,
+                streamingReasoning = streamingReasoning,
+                onOpenFile = { path ->
+                    showTerminalDrawer = false
+                    vm.openFile(path)
+                    navigateTo(AppRoutes.FILES)
+                },
+                onExpandFullView = {
+                    showTerminalDrawer = false
+                    navigateTo(AppRoutes.STREAM)
+                },
                 onRunCommand = { vm.runTerminalCommand(it) },
+                onStopCommand = { vm.stopTerminalCommand() },
+                onApproveCommand = { approved -> vm.respondToCommandPrompt(approved) },
+                onWhitelistAndApproveCommand = { vm.whitelistAndApproveCommand() },
                 onClearHistory = { vm.clearTerminalHistory() },
                 onOpenSettings = { navigateTo(AppRoutes.SETTINGS) },
                 onDismiss = { showTerminalDrawer = false }
@@ -449,6 +725,26 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                     workspaceRoot = activeWorkspace?.rootPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) },
                     allowedCommands = settings.allowedCommands,
                     deviceBinaries = deviceBinaries,
+                    autoTestState = autoTestState,
+                    autoTestOnFileChange = settings.autoTestOnFileChange,
+                    autoRepairFailingTests = settings.autoRepairFailingTests,
+                    onToggleAutoTest = { enabled -> vm.updateSettings { it.copy(autoTestOnFileChange = enabled) } },
+                    onToggleAutoRepair = { enabled -> vm.updateSettings { it.copy(autoRepairFailingTests = enabled) } },
+                    onRunSuite = { targets, allowRepair ->
+                        vm.runWorkspaceTestsAndAutoRepair(targets = targets, clearLogs = true, allowAutoRepair = allowRepair)
+                    },
+                    onStopRun = { vm.stopAutoTestAgent() },
+                    onRediscover = { vm.rediscoverWorkspaceTests() },
+                    onClearLogs = { vm.clearAutoTestLogs() },
+                    onOpenReview = {
+                        showTestRunnerSheet = false
+                        navigateTo(AppRoutes.REVIEW)
+                    },
+                    onOpenRepairSession = { sid ->
+                        showTestRunnerSheet = false
+                        vm.selectSession(sid)
+                        navigateTo(AppRoutes.TASK)
+                    },
                     onJumpToLocation = { path, line ->
                         showTestRunnerSheet = false
                         if (path != activeWorkspace?.name) {
@@ -465,6 +761,38 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                     modifier = Modifier.height(580.dp)
                 )
             }
+        }
+        if (showWorkspaceFindReplace) {
+            WorkspaceFindReplaceDialog(
+                workspaceName = activeWorkspace?.name ?: "Workspace",
+                initialQuery = wsFindInitialQuery,
+                report = workspaceReplaceDiffReport,
+                isGenerating = isGeneratingReplaceDiff,
+                onPreviewDiffs = { q, rep, reg, cs, ww, glob ->
+                    vm.previewWorkspaceReplaceDiffs(q, rep, reg, cs, ww, glob)
+                },
+                onApplyReplace = { q, rep, reg, cs, ww, glob, included ->
+                    vm.replaceAcrossWorkspace(
+                        query = q,
+                        replacement = rep,
+                        regex = reg,
+                        caseSensitive = cs,
+                        wholeWord = ww,
+                        pathFilterGlob = glob,
+                        includedPaths = included
+                    )
+                    showWorkspaceFindReplace = false
+                },
+                onOpenFile = { path ->
+                    showWorkspaceFindReplace = false
+                    vm.openFile(path)
+                    navigateTo(AppRoutes.FILES)
+                },
+                onDismiss = {
+                    vm.clearWorkspaceReplaceDiffReport()
+                    showWorkspaceFindReplace = false
+                }
+            )
         }
         if (showProjectRules) {
             ProjectInstructionsDialog(
@@ -484,6 +812,15 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 onDismiss = { vm.clearDiagnosticReport() }
             )
         }
+        pendingBudgetPrompt?.let { pending ->
+            BudgetThresholdDialog(
+                pending = pending,
+                onConfirmRun = { vm.confirmPendingBudgetRun() },
+                onSwitchProvider = { vm.switchProviderAndRunPendingBudget(it) },
+                onCapTokensAndRun = { vm.capTokensAndRunPendingBudget(it) },
+                onDismiss = { vm.dismissPendingBudgetRun() }
+            )
+        }
 
         BoxWithConstraints(
             modifier = Modifier
@@ -492,6 +829,13 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when {
                         ev.isCtrlPressed && ev.key == Key.K -> { showCommandPalette = !showCommandPalette; true }
+                        ev.isCtrlPressed && ev.isShiftPressed && ev.key == Key.P -> { showCommandPalette = !showCommandPalette; true }
+                        ev.isCtrlPressed && ev.key == Key.T -> { showSymbolSearchDialog = !showSymbolSearchDialog; true }
+                        ev.isCtrlPressed && ev.isShiftPressed && ev.key == Key.H -> {
+                            wsFindInitialQuery = ""
+                            showWorkspaceFindReplace = !showWorkspaceFindReplace
+                            true
+                        }
                         ev.isCtrlPressed && ev.key == Key.One -> { navigateTo(AppRoutes.HOME); true }
                         ev.isCtrlPressed && ev.key == Key.Two -> { navigateTo(AppRoutes.TASK); true }
                         ev.isCtrlPressed && ev.key == Key.Three -> { navigateTo(AppRoutes.FILES); true }
@@ -502,6 +846,18 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                         ev.isCtrlPressed && ev.key == Key.Z -> { vm.editorUndo(); true }
                         ev.key == Key.Escape -> {
                             when {
+                                showWorkspaceFindReplace -> {
+                                    vm.clearWorkspaceReplaceDiffReport()
+                                    showWorkspaceFindReplace = false
+                                    true
+                                }
+                                showAiUnitTestDialog -> { showAiUnitTestDialog = false; true }
+                                showAiLintDialog -> { showAiLintDialog = false; true }
+                                showAiRefactorWizard -> { showAiRefactorWizard = false; true }
+                                showGitBranchDialog -> { showGitBranchDialog = false; true }
+                                showSymbolSearchDialog -> { showSymbolSearchDialog = false; true }
+                                showRefactorAgentDialog -> { showRefactorAgentDialog = false; true }
+                                showGlassThemeDialog -> { showGlassThemeDialog = false; true }
                                 showCommandPalette -> { showCommandPalette = false; true }
                                 showTerminalDrawer -> { showTerminalDrawer = false; true }
                                 showMoreSheet -> { showMoreSheet = false; true }
@@ -515,14 +871,31 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                 }
         ) {
             val useRail = maxWidth >= 600.dp
+            val useSpatialObsidian = !settings.highContrast && settings.stylePreset != UiStylePreset.SWISS_MONO
+            val glass = LocalGlassThemeConfig.current
+            val ext = LocalAnvilColors.current
+            val topTintBase = glass.resolveObsidianTintColor(MaterialTheme.colorScheme.surface)
+            val topGlowColor = glass.resolveAmbientGlowColor(MaterialTheme.colorScheme.primary)
+            val topBarBg = if (!useSpatialObsidian) {
+                MaterialTheme.colorScheme.surface
+            } else if (ext.isDark) {
+                topTintBase.copy(alpha = (glass.obsidianTintOpacity / 100f).coerceIn(0.62f, 0.90f))
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+            }
 
+            ObsidianSpatialBackdrop(
+                highContrast = settings.highContrast,
+                modifier = Modifier.fillMaxSize()
+            ) {
             Scaffold(
+                containerColor = if (useSpatialObsidian) Color.Transparent else MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     if (!settings.zenMode) Column {
                         TopAppBar(
-                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = topBarBg),
                             title = {
                                 val subtitle = buildString {
                                     activeWorkspace?.name?.takeIf { it.isNotBlank() }?.let { append(it) }
@@ -535,8 +908,9 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                 Column {
                                     Text(
                                         text = when (currentRoute) {
-                                            AppRoutes.HOME -> "Anvil Code"
+                                            AppRoutes.HOME -> "Nexus Code"
                                             AppRoutes.TASK -> activeSession?.title ?: "Task"
+                                            AppRoutes.STREAM -> "Agent Stream"
                                             AppRoutes.FILES -> "Files"
                                             AppRoutes.REVIEW -> "Review"
                                             AppRoutes.JOURNAL -> "Change Journal"
@@ -546,7 +920,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                             AppRoutes.SNIPPETS -> "Snippets"
                                             AppRoutes.ANALYTICS -> "Analytics"
                                             AppRoutes.SETTINGS -> "Settings"
-                                            else -> "Anvil Code"
+                                            else -> "Nexus Code"
                                         },
                                         style = MaterialTheme.typography.titleLarge,
                                         maxLines = 1,
@@ -584,7 +958,25 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                 }
                             }
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        if (useSpatialObsidian) {
+                            val glowFactor = (glass.ambientGlowIntensity / 100f).coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colors = listOf(
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                                                topGlowColor.copy(alpha = (0.28f + 0.42f * glowFactor).coerceIn(0.2f, 0.72f)),
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                            )
+                                        )
+                                    )
+                            )
+                        } else {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        }
                     }
                 },
                 bottomBar = {
@@ -601,7 +993,8 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                 onWorkspaceClick = { navigateTo(AppRoutes.FILES) },
                                 onGitClick = { navigateTo(AppRoutes.GIT) },
                                 onProviderClick = { navigateTo(AppRoutes.PROVIDERS) },
-                                onReviewClick = { navigateTo(AppRoutes.REVIEW) }
+                                onReviewClick = { navigateTo(AppRoutes.REVIEW) },
+                                onBranchClick = { showGitBranchDialog = true }
                             )
                             val pillItems = primaryDestinations.map { dest ->
                                 PillNavItem(
@@ -704,7 +1097,11 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onOpenProviders = { navigateTo(AppRoutes.PROVIDERS) },
                                         onOpenAnalytics = { navigateTo(AppRoutes.ANALYTICS) },
                                         onOpenReview = { navigateTo(AppRoutes.REVIEW) },
-                                        onOpenGit = { navigateTo(AppRoutes.GIT) }
+                                        onOpenGit = { navigateTo(AppRoutes.GIT) },
+                                        onOpenRefactorAgent = {
+                                            showRefactorAgentDialog = true
+                                            vm.scanWorkspaceForRefactoring()
+                                        }
                                     )
                                 }
                                 composable(AppRoutes.TASK) {
@@ -720,6 +1117,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         streamingText = streamingText,
                                         streamingReasoning = streamingReasoning,
                                         pendingReviewCount = pendingChanges.size,
+                                        pendingChanges = pendingChanges,
                                         pendingCommand = pendingCommand,
                                         activePersonaId = settings.activePersonaId,
                                         onSelectPersona = { pid -> vm.updateSettings { it.copy(activePersonaId = pid) } },
@@ -738,11 +1136,37 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onChangeApprovalMode = { m -> activeSession?.id?.let { vm.updateSessionApprovalMode(it, m) } },
                                         onUpdateLimits = { lim -> activeSession?.id?.let { vm.updateSessionLimits(it, lim) } },
                                         onOpenReview = { navigateTo(AppRoutes.REVIEW) },
+                                        onApproveChange = { vm.approveChange(it) },
+                                        onRejectChange = { vm.rejectChange(it) },
                                         onOpenGit = { navigateTo(AppRoutes.GIT) },
                                         onOpenFiles = { navigateTo(AppRoutes.FILES) },
                                         onOpenRules = { vm.loadProjectInstructions(); showProjectRules = true },
                                         onOpenAnalytics = { navigateTo(AppRoutes.ANALYTICS) },
-                                        onCommandResponse = { vm.respondToCommandPrompt(it) }
+                                        onOpenStream = { navigateTo(AppRoutes.STREAM) },
+                                        onCommandResponse = { vm.respondToCommandPrompt(it) },
+                                        pricingRates = settings.pricingRates,
+                                        budgetConfig = settings.budgetConfig,
+                                        telemetryState = telemetryState,
+                                        hapticEnabled = settings.hapticFeedbackEnabled
+                                    )
+                                }
+                                composable(AppRoutes.STREAM) {
+                                    AgentStreamScreen(
+                                        workspaceName = activeWorkspace?.name ?: "workspace",
+                                        session = activeSession,
+                                        messages = activeMessages,
+                                        pendingChanges = pendingChanges,
+                                        journalEntries = journalEntries,
+                                        streamingText = streamingText,
+                                        streamingReasoning = streamingReasoning,
+                                        onStopTask = { vm.stopActiveTask() },
+                                        onResumeTask = { vm.resumeActiveSession() },
+                                        onOpenFile = { path ->
+                                            vm.openFile(path)
+                                            navigateTo(AppRoutes.FILES)
+                                        },
+                                        onOpenReview = { navigateTo(AppRoutes.REVIEW) },
+                                        onOpenTask = { navigateTo(AppRoutes.TASK) }
                                     )
                                 }
                                 composable(AppRoutes.FILES) {
@@ -754,6 +1178,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         splitViewEnabled = splitViewEnabled,
                                         secondaryTabPath = secondaryTabPath,
                                         grepResults = grepResults,
+                                        workspaceReplacePreview = workspaceReplacePreview,
                                         symbolResults = symbolResults,
                                         isSearchingWorkspace = isSearchingWorkspace,
                                         trashItems = trashItems,
@@ -762,6 +1187,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         deviceBinaries = deviceBinaries,
                                         sandboxCacheDir = context.cacheDir,
                                         onInsertSnippet = { vm.insertSnippetIntoEditor(it) },
+                                        onFormatOpenFile = { vm.formatOpenFile() },
                                         onRefactorWithAgent = { prompt ->
                                             vm.launchTaskWithPrompt(prompt)
                                             navigateTo(AppRoutes.TASK)
@@ -813,7 +1239,41 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onRestoreTrash = { f, r -> vm.restoreTrashItem(f, r) },
                                         onInitGit = { vm.initGitInActiveWorkspace() },
                                         onGrepSearch = { q, r, c -> vm.searchWorkspaceGrep(q, r, c) },
-                                        onSymbolSearch = { n, k -> vm.searchWorkspaceSymbols(n, k) }
+                                        onPreviewReplace = { q, reg, c -> vm.previewWorkspaceReplace(q, reg, c) },
+                                        onReplaceWorkspace = { q, rep, reg, c -> vm.replaceAcrossWorkspace(q, rep, reg, c) },
+                                        onSymbolSearch = { n, k -> vm.searchWorkspaceSymbols(n, k) },
+                                        autoTestState = autoTestState,
+                                        onToggleAutoTest = { enabled -> vm.updateSettings { it.copy(autoTestOnFileChange = enabled) } },
+                                        onToggleAutoRepair = { enabled -> vm.updateSettings { it.copy(autoRepairFailingTests = enabled) } },
+                                        onRunTestSuite = { targets, allowRepair ->
+                                            vm.runWorkspaceTestsAndAutoRepair(targets = targets, clearLogs = true, allowAutoRepair = allowRepair)
+                                        },
+                                        onStopTestSuite = { vm.stopAutoTestAgent() },
+                                        onRediscoverTests = { vm.rediscoverWorkspaceTests() },
+                                        onClearTestLogs = { vm.clearAutoTestLogs() },
+                                        onOpenReview = { navigateTo(AppRoutes.REVIEW) },
+                                        onOpenRepairSession = { sid ->
+                                            vm.selectSession(sid)
+                                            navigateTo(AppRoutes.TASK)
+                                        },
+                                        onOpenWorkspaceFindReplace = { q ->
+                                            wsFindInitialQuery = q
+                                            showWorkspaceFindReplace = true
+                                        },
+                                        onOpenThemeStudio = { showGlassThemeDialog = true },
+                                        onOpenRefactorAgent = {
+                                            showRefactorAgentDialog = true
+                                            vm.scanWorkspaceForRefactoring()
+                                        },
+                                        onOpenAiRefactor = { showAiRefactorWizard = true },
+                                        aiLintByFile = aiLintByFile,
+                                        autoAiLintEnabled = autoAiLintEnabled,
+                                        onRunAiLint = { path -> vm.runAiLintNow(path) },
+                                        onToggleAutoAiLint = { vm.toggleAutoAiLint() },
+                                        onApplyAiQuickFix = { path, issue -> vm.applyAiLintQuickFix(path, issue) },
+                                        onRequestAiQuickFix = { path, line, msg -> vm.requestAiQuickFixForDiagnostic(path, line, msg) },
+                                        onOpenAiLintDialog = { showAiLintDialog = true },
+                                        onOpenAiUnitTestGenerator = { showAiUnitTestDialog = true }
                                     )
                                 }
                                 composable(AppRoutes.REVIEW) {
@@ -858,7 +1318,34 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onStashCreate = { vm.gitStashCreate(it) },
                                         onStashApply = { ref, drop -> vm.gitStashApply(ref, drop) },
                                         onStashDrop = { vm.gitStashDrop(it) },
-                                        onCreateTag = { n, m -> vm.gitCreateTag(n, m) }
+                                        onCreateTag = { n, m -> vm.gitCreateTag(n, m) },
+                                        onOpenFileAtLine = { path, line ->
+                                            vm.openFile(path, line)
+                                            navigateTo(AppRoutes.FILES)
+                                        },
+                                        onAskAgentToFix = { prompt ->
+                                            vm.launchTaskWithPrompt(prompt)
+                                            navigateTo(AppRoutes.TASK)
+                                        },
+                                        onRunStagedAudit = { vm.runStagedGitAudit() },
+                                        onClearStagedAudit = { vm.clearStagedGitAudit() },
+                                        onToggleRemoteGit = { enabled -> vm.setWorkspaceRemoteGitEnabled(enabled) },
+                                        onSaveRemoteConfig = { url, user, pat -> vm.saveGitRemoteConfig(url, user, pat) },
+                                        onClearRemoteToken = { vm.clearGitRemoteToken() },
+                                        onFetchRemote = { vm.gitFetchRemote() },
+                                        onPullAndMerge = { vm.gitPullAndAutoMerge() },
+                                        onPushRemote = { vm.gitPushRemote() },
+                                        onResolveConflict = { path, idx, res -> vm.resolveGitConflict(path, idx, res) },
+                                        onResolveConflictCustom = { path, idx, custom -> vm.resolveGitConflictCustom(path, idx, custom) },
+                                        onCreateBranchAtCommit = { name, sha -> vm.gitCreateBranchAtCommit(name, sha) },
+                                        onCherryPickCommit = { sha -> vm.gitCherryPickCommit(sha) },
+                                        providers = providers,
+                                        onSelectAuditProvider = { vm.setSelectedAuditProvider(it) },
+                                        onToggleAutoAudit = { vm.setAutoAuditOnStage(it) },
+                                        onDismissConflictPrompt = { vm.dismissConflictResolutionPrompt() },
+                                        onOpenConflictPrompt = { vm.openConflictResolutionPrompt() },
+                                        onSyncNow = { vm.gitSyncNow() },
+                                        onCompleteMergeCommit = { vm.commitMergeResolution() }
                                     )
                                 }
                                 composable(AppRoutes.PROVIDERS) {
@@ -877,6 +1364,12 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         vaultPolicies = vaultState.policies,
                                         vaultAuditLog = vaultState.auditLog,
                                         isPingingAllVault = vaultState.isPingingAll,
+                                        keystoreVerified = vaultState.keystoreVerified,
+                                        keystoreStatus = vaultState.keystoreStatus,
+                                        endpointValidations = vaultState.endpointValidations,
+                                        validatingKeyIds = vaultState.validatingKeyIds,
+                                        draftValidation = vaultState.draftValidation,
+                                        isValidatingDraft = vaultState.isValidatingDraft,
                                         initialTab = providersInitialTab,
                                         onRefreshVault = { vm.refreshVaultState() },
                                         onAddVaultKey = { pid, label, key, quota, active ->
@@ -890,7 +1383,13 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onUpdateVaultPolicy = { pid, policy -> vm.updateVaultPolicy(pid, policy) },
                                         onUpdateVaultQuota = { kid, quota -> vm.updateVaultQuota(kid, quota) },
                                         onPingVaultKey = { prov, kid -> vm.pingVaultCredential(prov, kid) },
-                                        onPingAllVault = { vm.pingAllVaultCredentials() }
+                                        onPingAllVault = { vm.pingAllVaultCredentials() },
+                                        onValidateVaultDraft = { prov, rawKey -> vm.validateDraftVaultCredential(prov, rawKey) },
+                                        onClearVaultDraftValidation = { vm.clearDraftVaultValidation() },
+                                        onValidateVaultSlot = { prov, kid -> vm.validateVaultSlotEndpoint(prov, kid) },
+                                        onValidateAllVaultEndpoints = { vm.validateAllVaultEndpoints() },
+                                        onUpdateVaultSlotSecret = { pid, kid, newKey -> vm.updateVaultSlotSecret(pid, kid, newKey) },
+                                        telemetryState = telemetryState
                                     )
                                 }
                                 composable(AppRoutes.ANALYTICS) {
@@ -900,7 +1399,12 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         customRates = settings.pricingRates,
                                         onUpdateRate = { pid, rate ->
                                             vm.updateSettings { s -> s.copy(pricingRates = s.pricingRates + (pid to rate)) }
-                                        }
+                                        },
+                                        budgetConfig = settings.budgetConfig,
+                                        monthToDateSpendUsd = monthToDateSpendUsd,
+                                        onOpenBudgetSettings = { navigateTo(AppRoutes.SETTINGS) },
+                                        telemetryState = telemetryState,
+                                        onClearLiveTelemetry = { vm.clearEndpointTelemetry() }
                                     )
                                 }
                                 composable(AppRoutes.ENTERPRISE) {
@@ -912,6 +1416,10 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onOpenTaskWithPrompt = { prompt ->
                                             vm.launchTaskWithPrompt(prompt)
                                             navigateTo(AppRoutes.TASK)
+                                        },
+                                        onOpenRefactorAgent = {
+                                            showRefactorAgentDialog = true
+                                            vm.scanWorkspaceForRefactoring()
                                         },
                                         onShowMessage = { vm.notifyUser(it) }
                                     )
@@ -925,6 +1433,7 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onDeleteSnippet = { vm.deleteSnippet(it) },
                                         onInsertIntoEditor = { code ->
                                             vm.insertSnippetIntoEditor(code)
+                                            vm.emitHaptic(AppHapticTrigger.CODE_COMPLETION)
                                             navigateTo(AppRoutes.FILES)
                                         },
                                         onUpdateScratchpad = { vm.updateScratchpad(it) },
@@ -944,7 +1453,9 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                         onExportJson = { vm.exportActiveSession(asJson = true) },
                                         onDismissExport = { vm.clearExportPreview() },
                                         onOpenShortcuts = { showShortcuts = true },
-                                        onOpenGlassThemeDialog = { showGlassThemeDialog = true }
+                                        onOpenGlassThemeDialog = { showGlassThemeDialog = true },
+                                        monthToDateSpendUsd = monthToDateSpendUsd,
+                                        onTestBudgetNotification = { vm.sendTestBudgetNotification() }
                                     )
                                 }
                             }
@@ -972,12 +1483,16 @@ fun AnvilCodeApp(vm: MainViewModel = viewModel()) {
                                 onWorkspaceClick = { navigateTo(AppRoutes.FILES) },
                                 onGitClick = { navigateTo(AppRoutes.GIT) },
                                 onProviderClick = { navigateTo(AppRoutes.PROVIDERS) },
-                                onReviewClick = { navigateTo(AppRoutes.REVIEW) }
+                                onReviewClick = { navigateTo(AppRoutes.REVIEW) },
+                                onBranchClick = { showGitBranchDialog = true }
                             )
                         }
                     }
                 }
             }
+            }
         }
     }
 }
+}
+

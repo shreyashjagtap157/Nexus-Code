@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -54,15 +53,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,66 +71,64 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.core.storage.PathGuard
+import com.example.core.agent.AutoTestAgentPhase
+import com.example.core.agent.AutoTestRepairState
 import com.example.core.tools.TestCaseItem
 import com.example.core.tools.TestRunnerEngine
-import com.example.core.tools.TestRunnerEvent
 import com.example.core.tools.TestStatus
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
-private data class RunnerLogEntry(val line: String, val isError: Boolean)
-
 /**
- * Interactive local test runner panel with test discovery, streaming live logs,
- * expandable stack trace inspection with clickable file:line frames, and one-click failure reruns.
+ * Interactive Autonomous Test Runner & Auto-Repair panel with live discovery,
+ * background auto-run on file saves, automated failure diagnosis/repair loop,
+ * streaming stdout/stderr logs, stack trace frame jumping, and single-test reruns.
  */
 @Composable
 fun TestRunnerPanel(
     workspaceRoot: File?,
     allowedCommands: Set<String>,
     deviceBinaries: Map<String, String?>,
+    autoTestState: AutoTestRepairState = AutoTestRepairState(),
+    autoTestOnFileChange: Boolean = true,
+    autoRepairFailingTests: Boolean = true,
     isExpanded: Boolean = false,
     showExpandToggle: Boolean = false,
     onToggleExpand: () -> Unit = {},
+    onToggleAutoTest: (Boolean) -> Unit = {},
+    onToggleAutoRepair: (Boolean) -> Unit = {},
+    onRunSuite: (targets: List<TestCaseItem>?, allowAutoRepair: Boolean) -> Unit = { _, _ -> },
+    onStopRun: () -> Unit = {},
+    onRediscover: () -> Unit = {},
+    onClearLogs: () -> Unit = {},
+    onOpenReview: () -> Unit = {},
+    onOpenRepairSession: (String) -> Unit = {},
     onJumpToLocation: (filePath: String, line: Int) -> Unit,
     onAskAgentToFix: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalAnvilColors.current
-    val scope = rememberCoroutineScope()
     val copyToClipboard = rememberCopyToClipboard()
     val logListState = rememberLazyListState()
 
-    val tests = remember { mutableStateListOf<TestCaseItem>() }
-    val logs = remember { mutableStateListOf<RunnerLogEntry>() }
     var activeTab by remember { mutableIntStateOf(0) } // 0=Tests, 1=Live Logs
     var filterStatus by remember { mutableStateOf<TestStatus?>(null) }
-    var isRunning by remember { mutableStateOf(false) }
-    var runJob by remember { mutableStateOf<Job?>(null) }
-    var completedCount by remember { mutableIntStateOf(0) }
-    var totalTargetCount by remember { mutableIntStateOf(0) }
-    var lastElapsedMs by remember { mutableLongStateOf(0L) }
     var expandedTraceId by remember { mutableStateOf<String?>(null) }
 
-    fun discover() {
-        scope.launch {
-            val discovered = withContext(Dispatchers.IO) {
-                val guard = workspaceRoot?.takeIf { it.exists() }?.let { PathGuard(it) }
-                TestRunnerEngine.discoverWorkspaceTests(workspaceRoot, guard)
-            }
-            tests.clear()
-            tests.addAll(discovered)
-        }
-    }
+    val tests = autoTestState.tests
+    val logs = autoTestState.logs
+    val isBusy = autoTestState.phase in setOf(
+        AutoTestAgentPhase.RUNNING_TESTS,
+        AutoTestAgentPhase.DIAGNOSING,
+        AutoTestAgentPhase.REPAIRING,
+        AutoTestAgentPhase.VERIFYING
+    )
 
-    LaunchedEffect(workspaceRoot) { discover() }
+    LaunchedEffect(workspaceRoot) {
+        if (tests.isEmpty()) onRediscover()
+    }
 
     LaunchedEffect(logs.size) {
         if (activeTab == 1 && logs.isNotEmpty()) {
@@ -141,51 +136,10 @@ fun TestRunnerPanel(
         }
     }
 
-    fun startRun(targets: List<TestCaseItem>, clearLogsFirst: Boolean) {
-        if (targets.isEmpty() || isRunning) return
-        if (clearLogsFirst) logs.clear()
-        isRunning = true
-        completedCount = 0
-        totalTargetCount = targets.size
-        val targetIds = targets.map { it.id }.toSet()
-        for (i in tests.indices) {
-            if (tests[i].id in targetIds) {
-                tests[i] = tests[i].copy(status = TestStatus.IDLE)
-            }
-        }
-        runJob = scope.launch {
-            try {
-                TestRunnerEngine.runTestsStream(
-                    targets = targets,
-                    workspaceRoot = workspaceRoot,
-                    allowedCommands = allowedCommands,
-                    deviceBinaries = deviceBinaries
-                ).collect { ev ->
-                    when (ev) {
-                        is TestRunnerEvent.LogLine -> {
-                            if (logs.size >= 600) logs.removeAt(0)
-                            logs += RunnerLogEntry(ev.line, ev.isError)
-                        }
-                        is TestRunnerEvent.TestStarted -> {
-                            val idx = tests.indexOfFirst { it.id == ev.testId }
-                            if (idx >= 0) tests[idx] = tests[idx].copy(status = TestStatus.RUNNING)
-                        }
-                        is TestRunnerEvent.TestFinished -> {
-                            completedCount++
-                            val idx = tests.indexOfFirst { it.id == ev.item.id }
-                            if (idx >= 0) tests[idx] = ev.item
-                            if (ev.item.status == TestStatus.FAILED && expandedTraceId == null) {
-                                expandedTraceId = ev.item.id
-                            }
-                        }
-                        is TestRunnerEvent.SuiteCompleted -> {
-                            lastElapsedMs = ev.elapsedMs
-                        }
-                    }
-                }
-            } finally {
-                isRunning = false
-                runJob = null
+    LaunchedEffect(tests) {
+        if (expandedTraceId == null) {
+            tests.firstOrNull { it.status == TestStatus.FAILED }?.let {
+                expandedTraceId = it.id
             }
         }
     }
@@ -193,8 +147,16 @@ fun TestRunnerPanel(
     val passedCount = tests.count { it.status == TestStatus.PASSED }
     val failedCount = tests.count { it.status == TestStatus.FAILED }
     val skippedCount = tests.count { it.status == TestStatus.SKIPPED }
-    val filteredTests = remember(tests.toList(), filterStatus) {
-        if (filterStatus == null) tests.toList() else tests.filter { it.status == filterStatus }
+    val filteredTests = remember(tests, filterStatus) {
+        if (filterStatus == null) tests else tests.filter { it.status == filterStatus }
+    }
+
+    val phaseColor = when (autoTestState.phase) {
+        AutoTestAgentPhase.GREEN -> ext.success
+        AutoTestAgentPhase.AWAITING_REVIEW -> ext.warning
+        AutoTestAgentPhase.FAILED_NEED_HELP -> ext.danger
+        AutoTestAgentPhase.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
     }
 
     Column(
@@ -212,15 +174,15 @@ fun TestRunnerPanel(
             ) {
                 Icon(Icons.Outlined.Science, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Test Runner", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
+                Text("Test Agent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
+                SummaryPill(autoTestState.phase.label, phaseColor)
+                Spacer(Modifier.width(4.dp))
                 SummaryPill("${passedCount}✓", ext.success)
                 Spacer(Modifier.width(4.dp))
                 SummaryPill("${failedCount}✗", if (failedCount > 0) ext.danger else MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(4.dp))
-                SummaryPill("${skippedCount}↷", ext.warning)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { discover() }, enabled = !isRunning, modifier = Modifier.testTag("test_runner_refresh")) {
+                IconButton(onClick = onRediscover, enabled = !isBusy, modifier = Modifier.testTag("test_runner_refresh")) {
                     Icon(Icons.Outlined.Refresh, contentDescription = "Rediscover tests", modifier = Modifier.size(18.dp))
                 }
                 if (showExpandToggle) {
@@ -239,7 +201,66 @@ fun TestRunnerPanel(
         }
         HorizontalDivider()
 
-        // Action Bar
+        // Autonomous Status & Repair Banner
+        if (!autoTestState.repairSummary.isNullOrBlank() || autoTestState.phase != AutoTestAgentPhase.IDLE) {
+            Surface(
+                color = phaseColor.copy(alpha = 0.08f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, phaseColor.copy(alpha = 0.25f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = phaseColor)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = buildString {
+                                append(autoTestState.repairSummary ?: autoTestState.phase.label)
+                                if (autoTestState.attempt > 0) {
+                                    append(" (Attempt ${autoTestState.attempt}/${autoTestState.maxAttempts})")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = phaseColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (autoTestState.triggeredByFiles.isNotEmpty()) {
+                            Text(
+                                text = "Trigger: ${autoTestState.triggeredByFiles.joinToString(", ")}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (autoTestState.proposedRepairCount > 0) {
+                        TextButton(
+                            onClick = onOpenReview,
+                            modifier = Modifier.testTag("test_runner_open_review")
+                        ) {
+                            Text("Review (${autoTestState.proposedRepairCount})", fontSize = 11.sp)
+                        }
+                    } else if (!autoTestState.lastSessionId.isNullOrBlank()) {
+                        TextButton(
+                            onClick = { onOpenRepairSession(autoTestState.lastSessionId) },
+                            modifier = Modifier.testTag("test_runner_open_session")
+                        ) {
+                            Text("Task", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Action & Automation Controls Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -248,13 +269,9 @@ fun TestRunnerPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isRunning) {
+            if (isBusy) {
                 Button(
-                    onClick = {
-                        runJob?.cancel()
-                        isRunning = false
-                        logs += RunnerLogEntry("[runner] Stopped by user.", true)
-                    },
+                    onClick = onStopRun,
                     colors = ButtonDefaults.buttonColors(containerColor = ext.danger),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("test_runner_stop")
@@ -265,30 +282,44 @@ fun TestRunnerPanel(
                 }
             } else {
                 Button(
-                    onClick = { startRun(tests.toList(), clearLogsFirst = true) },
+                    onClick = { onRunSuite(null, autoRepairFailingTests) },
                     enabled = tests.isNotEmpty(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("test_runner_run_all")
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Run All (${tests.size})")
+                    Text(if (autoRepairFailingTests) "Run & Auto-Repair (${tests.size})" else "Run All (${tests.size})")
                 }
             }
-            if (failedCount > 0 && !isRunning) {
+            if (failedCount > 0 && !isBusy) {
                 OutlinedButton(
-                    onClick = { startRun(tests.filter { it.status == TestStatus.FAILED }, clearLogsFirst = false) },
+                    onClick = {
+                        onRunSuite(tests.filter { it.status == TestStatus.FAILED }, true)
+                    },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.testTag("test_runner_rerun_failed")
                 ) {
                     Icon(Icons.Rounded.Replay, contentDescription = null, tint = ext.danger, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Rerun Failed ($failedCount)", color = ext.danger)
+                    Text("Repair Failed ($failedCount)", color = ext.danger)
                 }
             }
-            if (lastElapsedMs > 0L && !isRunning) {
+            FilterChip(
+                selected = autoTestOnFileChange,
+                onClick = { onToggleAutoTest(!autoTestOnFileChange) },
+                label = { Text("Auto-Test", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("test_runner_toggle_auto_test")
+            )
+            FilterChip(
+                selected = autoRepairFailingTests,
+                onClick = { onToggleAutoRepair(!autoRepairFailingTests) },
+                label = { Text("Auto-Repair", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier.testTag("test_runner_toggle_auto_repair")
+            )
+            if (autoTestState.lastRunElapsedMs > 0L && !isBusy) {
                 Text(
-                    "${lastElapsedMs}ms",
+                    "${autoTestState.lastRunElapsedMs}ms",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -296,11 +327,8 @@ fun TestRunnerPanel(
             }
         }
 
-        if (isRunning && totalTargetCount > 0) {
-            LinearProgressIndicator(
-                progress = { (completedCount.toFloat() / totalTargetCount.toFloat()).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth()
-            )
+        if (isBusy) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         PrimaryTabRow(selectedTabIndex = activeTab) {
@@ -319,7 +347,6 @@ fun TestRunnerPanel(
         }
 
         if (activeTab == 0) {
-            // Status Filter Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -369,11 +396,11 @@ fun TestRunnerPanel(
                         TestCaseRowCard(
                             item = item,
                             expanded = expandedTraceId == item.id,
-                            isRunnerBusy = isRunning,
+                            isRunnerBusy = isBusy,
                             onToggleExpand = {
                                 expandedTraceId = if (expandedTraceId == item.id) null else item.id
                             },
-                            onRerun = { startRun(listOf(item), clearLogsFirst = false) },
+                            onRerun = { onRunSuite(listOf(item), autoRepairFailingTests) },
                             onJumpToFrame = { path, line -> onJumpToLocation(path, line) },
                             onCopy = { text, label -> copyToClipboard(text, label) },
                             onAskAgentToFix = {
@@ -393,7 +420,6 @@ fun TestRunnerPanel(
                 }
             }
         } else {
-            // Streaming Live Log Console
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -404,7 +430,7 @@ fun TestRunnerPanel(
                     horizontalArrangement = Arrangement.End
                 ) {
                     Text(
-                        "Streaming stdout/stderr",
+                        "Streaming stdout/stderr & repair trace",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -414,7 +440,7 @@ fun TestRunnerPanel(
                     }) {
                         Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy all logs", modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { logs.clear() }) {
+                    IconButton(onClick = onClearLogs) {
                         Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear logs", modifier = Modifier.size(16.dp))
                     }
                 }
@@ -430,7 +456,7 @@ fun TestRunnerPanel(
                     if (logs.isEmpty()) {
                         item {
                             Text(
-                                "Press Run All to stream live test output here.",
+                                "Modify a file or press Run & Auto-Repair to stream live test output here.",
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -440,8 +466,9 @@ fun TestRunnerPanel(
                         items(logs) { entry ->
                             val color = when {
                                 entry.isError -> ext.danger
+                                entry.line.contains("[auto-repair]") -> MaterialTheme.colorScheme.tertiary
                                 entry.line.contains("[syntax]") || entry.line.contains("[schema]") || entry.line.contains("[security]") -> ext.success
-                                entry.line.startsWith("$ ") || entry.line.startsWith("[runner]") -> MaterialTheme.colorScheme.primary
+                                entry.line.startsWith("$ ") || entry.line.startsWith("[runner]") || entry.line.startsWith("[auto-test]") -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
                             Text(
@@ -567,7 +594,9 @@ private fun TestCaseRowCard(
                         }
                         val frames = item.stackFrames.ifEmpty { TestRunnerEngine.parseStackFrames(item.stackTrace) }
                         frames.forEach { frame ->
-                            val hasLoc = frame.filePath != null && frame.lineNumber != null
+                            val fp = frame.filePath
+                            val ln = frame.lineNumber
+                            val hasLoc = fp != null && ln != null
                             Text(
                                 text = frame.rawLine,
                                 fontFamily = JetBrainsMonoFontFamily,
@@ -575,15 +604,12 @@ private fun TestCaseRowCard(
                                 lineHeight = 14.sp,
                                 color = if (hasLoc) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 textDecoration = if (hasLoc) TextDecoration.Underline else TextDecoration.None,
-                                modifier = if (hasLoc) {
+                                modifier = if (fp != null && ln != null) {
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            val fp = frame.filePath
-                                            val ln = frame.lineNumber
-                                            if (fp != null && ln != null) onJumpToFrame(fp, ln)
-                                        }
-                                        .padding(vertical = 1.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { onJumpToFrame(fp, ln) }
+                                        .padding(vertical = 2.dp)
                                 } else Modifier
                             )
                         }
@@ -597,7 +623,7 @@ private fun TestCaseRowCard(
                         TextButton(onClick = onAskAgentToFix, modifier = Modifier.testTag("test_ask_agent_${item.id}")) {
                             Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Ask Agent to Fix", style = MaterialTheme.typography.labelSmall)
+                            Text("Repair with Agent", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

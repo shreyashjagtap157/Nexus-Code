@@ -1,5 +1,9 @@
 package com.example
 
+import com.example.core.agent.AutonomousTestRepairEngine
+import com.example.core.storage.PathGuard
+import com.example.core.tools.SyntaxValidator
+import com.example.core.tools.TestCaseItem
 import com.example.core.tools.TestKind
 import com.example.core.tools.TestRunnerEngine
 import com.example.core.tools.TestRunnerEvent
@@ -7,6 +11,7 @@ import com.example.core.tools.TestStatus
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -104,5 +109,76 @@ class TestRunnerEngineTest {
         assertTrue(TestRunnerEngine.buildHostCommand(TestKind.UNIT_JS, "app.test", "renders", "app.test.js").contains("--test-name-pattern"))
         assertTrue(TestRunnerEngine.buildHostCommand(TestKind.UNIT_GO, "parser_test", "TestParse", "parser_test.go").contains("go test"))
         assertTrue(TestRunnerEngine.buildHostCommand(TestKind.UNIT_RUST, "lib", "computes", "src/lib.rs").contains("cargo test"))
+    }
+
+    @Test
+    fun selectImpactedTests_matchesCompanionUnitSuitesAndRelevantChecks() {
+        val allTests = listOf(
+            TestCaseItem("chk_syntax", "Workspace", "Syntax", "root", 1, TestKind.CHECK_SYNTAX),
+            TestCaseItem("chk_schema", "Workspace", "Schema", "root", 1, TestKind.CHECK_SCHEMA),
+            TestCaseItem("chk_sec", "Workspace", "Security", "root", 1, TestKind.CHECK_SECURITY),
+            TestCaseItem("chk_cov", "Workspace", "Coverage", "root", 1, TestKind.CHECK_COVERAGE),
+            TestCaseItem("t_parser", "ParserTest", "parsesTokens", "src/test/ParserTest.kt", 10, TestKind.UNIT_JVM),
+            TestCaseItem("t_billing", "BillingTest", "computesTax", "src/test/BillingTest.kt", 20, TestKind.UNIT_JVM)
+        )
+
+        val codeImpact = TestRunnerEngine.selectImpactedTests(setOf("src/main/Parser.kt"), allTests)
+        val codeIds = codeImpact.map { it.id }.toSet()
+        assertTrue("chk_syntax" in codeIds)
+        assertTrue("chk_sec" in codeIds)
+        assertTrue("t_parser" in codeIds)
+        assertFalse("t_billing" in codeIds)
+        assertFalse("chk_schema" in codeIds)
+
+        val schemaImpact = TestRunnerEngine.selectImpactedTests(setOf("config/settings.json"), allTests)
+        val schemaIds = schemaImpact.map { it.id }.toSet()
+        assertTrue("chk_schema" in schemaIds)
+        assertTrue("chk_cov" in schemaIds)
+        assertFalse("chk_syntax" in schemaIds)
+    }
+
+    @Test
+    fun autonomousTestRepair_fixesBrokenJsonOfflineAndBuildsRepairPrompt() = runBlocking {
+        val tmpDir = java.nio.file.Files.createTempDirectory("anvil_auto_repair_").toFile()
+        try {
+            val brokenJson = File(tmpDir, "config/broken.json").apply {
+                parentFile?.mkdirs()
+                writeText("\uFEFF{\n  \"enabled\": true,\n}\n")
+            }
+            val discovered = TestRunnerEngine.discoverWorkspaceTests(tmpDir)
+            val schemaCheck = discovered.first { it.kind == TestKind.CHECK_SCHEMA }
+            val events = TestRunnerEngine.runTestsStream(
+                targets = listOf(schemaCheck),
+                workspaceRoot = tmpDir,
+                allowedCommands = emptySet(),
+                deviceBinaries = emptyMap()
+            ).toList()
+            val failedCheck = events.filterIsInstance<TestRunnerEvent.TestFinished>().single().item
+            assertEquals(TestStatus.FAILED, failedCheck.status)
+
+            val repairs = AutonomousTestRepairEngine.tryOfflineSafeRepairs(
+                guard = PathGuard(tmpDir),
+                failedTests = listOf(failedCheck),
+                sessionId = "sess_auto",
+                workspaceId = "ws_auto"
+            )
+            assertEquals(1, repairs.size)
+            assertEquals("config/broken.json", repairs[0].relativePath)
+            assertTrue(SyntaxValidator.validateJson(repairs[0].proposedContent.orEmpty()).valid)
+            assertTrue(repairs[0].hunks.isNotEmpty())
+            assertTrue(brokenJson.exists())
+
+            val prompt = AutonomousTestRepairEngine.buildRepairPrompt(
+                failedTests = listOf(failedCheck),
+                modifiedPaths = listOf("config/broken.json"),
+                attempt = 1,
+                maxAttempts = 2
+            )
+            assertTrue(prompt.contains("Repair attempt 1 of 2"))
+            assertTrue(prompt.contains("config/broken.json"))
+            assertTrue(prompt.contains("update_plan"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

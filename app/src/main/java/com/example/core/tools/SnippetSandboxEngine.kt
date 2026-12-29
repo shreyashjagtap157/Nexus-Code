@@ -438,5 +438,5 @@ object SnippetSandboxEngine {
         )
     }
 
-    private const val DEFAULT_SAMPLE_JSON = """{"app":"Anvil Code","version":1,"items":[{"name":"Parser","ok":true},{"name":"Sandbox","ok":true}]}"""
+    private const val DEFAULT_SAMPLE_JSON = """{"app":"Nexus Code","version":1,"items":[{"name":"Parser","ok":true},{"name":"Sandbox","ok":true}]}"""
 }

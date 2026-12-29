@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -63,9 +66,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.ApiStyle
@@ -77,10 +85,17 @@ import com.example.core.model.ReasoningEffort
 import com.example.core.storage.KeyRotationPolicy
 import com.example.core.storage.VaultAuditEntry
 import com.example.core.storage.VaultCredentialMeta
+import com.example.core.storage.VaultEndpointValidationResult
+import com.example.core.tools.MultiProviderTelemetryState
+import com.example.core.tools.SessionAnalyticsCalculator
 import com.example.enterprise.ReliabilityTelemetrySuite
 import com.example.ui.components.ApiKeyVaultPanel
 import com.example.ui.components.GlassSurfaceCard
+import com.example.ui.components.MaskedCredentialField
 import com.example.ui.components.StudioEmptyState
+import com.example.ui.components.insertClipboardIntoField
+import com.example.ui.components.pasteKeyHandler
+import com.example.ui.components.readClipboardTextCompat
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalAnvilColors
 import java.util.UUID
@@ -102,6 +117,12 @@ fun ProvidersScreen(
     vaultPolicies: Map<String, KeyRotationPolicy> = emptyMap(),
     vaultAuditLog: List<VaultAuditEntry> = emptyList(),
     isPingingAllVault: Boolean = false,
+    keystoreVerified: Boolean = true,
+    keystoreStatus: String = "AndroidKeyStore AES-256-GCM",
+    endpointValidations: Map<String, VaultEndpointValidationResult> = emptyMap(),
+    validatingKeyIds: Set<String> = emptySet(),
+    draftValidation: VaultEndpointValidationResult? = null,
+    isValidatingDraft: Boolean = false,
     initialTab: Int = 0,
     onRefreshVault: () -> Unit = {},
     onAddVaultKey: (String, String, String, Long, Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -111,7 +132,13 @@ fun ProvidersScreen(
     onUpdateVaultPolicy: (String, KeyRotationPolicy) -> Unit = { _, _ -> },
     onUpdateVaultQuota: (String, Long) -> Unit = { _, _ -> },
     onPingVaultKey: (ProviderProfile, String) -> Unit = { _, _ -> },
-    onPingAllVault: () -> Unit = {}
+    onPingAllVault: () -> Unit = {},
+    onValidateVaultDraft: (ProviderProfile, String) -> Unit = { _, _ -> },
+    onClearVaultDraftValidation: () -> Unit = {},
+    onValidateVaultSlot: (ProviderProfile, String) -> Unit = { _, _ -> },
+    onValidateAllVaultEndpoints: () -> Unit = {},
+    onUpdateVaultSlotSecret: (String, String, String) -> Unit = { _, _, _ -> },
+    telemetryState: MultiProviderTelemetryState = MultiProviderTelemetryState()
 ) {
     val ext = LocalAnvilColors.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -169,6 +196,12 @@ fun ProvidersScreen(
                 policies = vaultPolicies,
                 auditLog = vaultAuditLog,
                 isPingingAll = isPingingAllVault,
+                keystoreVerified = keystoreVerified,
+                keystoreStatus = keystoreStatus,
+                endpointValidations = endpointValidations,
+                validatingKeyIds = validatingKeyIds,
+                draftValidation = draftValidation,
+                isValidatingDraft = isValidatingDraft,
                 onAddKey = onAddVaultKey,
                 onRotateKey = onRotateVaultKey,
                 onPromoteKey = onPromoteVaultKey,
@@ -177,6 +210,11 @@ fun ProvidersScreen(
                 onUpdateQuota = onUpdateVaultQuota,
                 onPingKey = onPingVaultKey,
                 onPingAll = onPingAllVault,
+                onValidateDraft = onValidateVaultDraft,
+                onClearDraftValidation = onClearVaultDraftValidation,
+                onValidateSlot = onValidateVaultSlot,
+                onValidateAllEndpoints = onValidateAllVaultEndpoints,
+                onUpdateSlotSecret = onUpdateVaultSlotSecret,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -258,6 +296,109 @@ fun ProvidersScreen(
                         }
                     }
 
+                    GlassSurfaceCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Outlined.RocketLaunch, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                Text("QUICK START TEMPLATES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            }
+                            Text(
+                                "Tap a preset below to pre-fill URL, API style, auth header, and model — just paste your key (or start local).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val featuredTemplates = remember {
+                                val priority = listOf("OpenAI (Chat)", "Anthropic", "Google Gemini", "DeepSeek", "OpenRouter", "Ollama", "LM Studio", "vLLM", "NVIDIA NIM")
+                                val byName = ProviderPresets.all.associateBy { it.label }
+                                priority.mapNotNull { byName[it] }
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("providers_quickstart_carousel")
+                            ) {
+                                items(featuredTemplates, key = { it.label }) { preset ->
+                                    Surface(
+                                        onClick = {
+                                            editing = ProviderProfile(
+                                                id = UUID.randomUUID().toString(),
+                                                displayName = preset.label,
+                                                baseUrl = preset.baseUrl,
+                                                apiStyle = preset.apiStyle,
+                                                authScheme = preset.authScheme,
+                                                modelName = preset.defaultModel,
+                                                allowCleartextLocal = preset.allowCleartextLocal,
+                                                isDefault = providers.isEmpty()
+                                            )
+                                        },
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .width(178.dp)
+                                            .border(1.dp, ext.borderSubtle, RoundedCornerShape(12.dp))
+                                            .testTag("provider_template_${preset.label}")
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(preset.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f))
+                                                CapabilityPill(
+                                                    text = if (preset.allowCleartextLocal) "LOCAL" else "CLOUD",
+                                                    tint = if (preset.allowCleartextLocal) ext.warning else MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            Text(preset.defaultModel, fontFamily = JetBrainsMonoFontFamily, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                            Text(preset.apiStyle.displayName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (telemetryState.totalRequests > 0) {
+                        GlassSurfaceCard(
+                            accentBorder = if (telemetryState.totalActiveCalls > 0) ext.success.copy(alpha = 0.5f) else null,
+                            modifier = Modifier.fillMaxWidth().testTag("providers_session_telemetry_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (telemetryState.totalActiveCalls > 0) "LIVE ENDPOINT SESSION • ${telemetryState.totalActiveCalls} ACTIVE" else "ACTIVE SESSION ENDPOINT TOTALS",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (telemetryState.totalActiveCalls > 0) ext.success else MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "${telemetryState.totalRequests} req • ${SessionAnalyticsCalculator.formatCompactTokens(telemetryState.totalSessionTokens)} tok" +
+                                            if (telemetryState.totalCachedTokens > 0) " (${SessionAnalyticsCalculator.formatCompactTokens(telemetryState.totalCachedTokens)} cached)" else "",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        SessionAnalyticsCalculator.formatUsd(telemetryState.totalSessionCostUsd),
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.success
+                                    )
+                                    if (telemetryState.combinedHourlyBurnUsd > 0.0) {
+                                        Text(
+                                            "${SessionAnalyticsCalculator.formatUsd(telemetryState.combinedHourlyBurnUsd)}/h",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Text(
                         "CONFIGURED PROFILES (${providers.size})",
                         style = MaterialTheme.typography.labelSmall,
@@ -281,9 +422,22 @@ fun ProvidersScreen(
             items(providers, key = { it.id }) { p ->
                 var showDetails by remember { mutableStateOf(false) }
                 val tr = benchmarkResults[p.id]
+                val provTelemetry = telemetryState.endpointSummaries.filter { it.providerId == p.id }
+                val provActiveCalls = provTelemetry.sumOf { it.activeCallCount }
+                val provRequests = provTelemetry.sumOf { it.totalRequests }
+                val provTokens = provTelemetry.sumOf { it.totalTokens }
+                val provCached = provTelemetry.sumOf { it.cachedTokens }
+                val provCostUsd = provTelemetry.sumOf { it.estimatedCostUsd }
+                val provBurnUsd = provTelemetry.sumOf { it.hourlyBurnRateUsd }
+                val provAvgLatency = provTelemetry.mapNotNull { if (it.avgLatencyMs > 0) it.avgLatencyMs else null }
+                    .takeIf { it.isNotEmpty() }?.average()?.toLong() ?: 0L
 
                 GlassSurfaceCard(
-                    accentBorder = if (p.isDefault) MaterialTheme.colorScheme.primary else null,
+                    accentBorder = when {
+                        provActiveCalls > 0 -> ext.success
+                        p.isDefault -> MaterialTheme.colorScheme.primary
+                        else -> null
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -320,6 +474,36 @@ fun ProvidersScreen(
                                     tint = if (tr.success) ext.success else ext.danger
                                 )
                             }
+                            if (provActiveCalls > 0) {
+                                CapabilityPill("LIVE ($provActiveCalls)", ext.success)
+                            }
+                            if (provRequests > 0) {
+                                CapabilityPill(
+                                    "${SessionAnalyticsCalculator.formatCompactTokens(provTokens)} tok",
+                                    MaterialTheme.colorScheme.primary
+                                )
+                                CapabilityPill(
+                                    SessionAnalyticsCalculator.formatUsd(provCostUsd),
+                                    ext.success
+                                )
+                                if (provBurnUsd > 0.0) {
+                                    CapabilityPill(
+                                        "${SessionAnalyticsCalculator.formatUsd(provBurnUsd)}/h",
+                                        ext.warning
+                                    )
+                                }
+                            }
+                        }
+
+                        if (provRequests > 0) {
+                            Text(
+                                text = "Session: $provRequests req" +
+                                    (if (provAvgLatency > 0L) " • avg ${provAvgLatency}ms" else "") +
+                                    (if (provCached > 0) " • ${SessionAnalyticsCalculator.formatCompactTokens(provCached)} cached" else ""),
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -401,22 +585,25 @@ private fun ProviderEditorDialog(
     onFetchModels: (ProviderProfile, String?) -> Unit,
     onRunDiagnostics: (ProviderProfile, String?) -> Unit
 ) {
-    var displayName by remember { mutableStateOf(initial.displayName) }
-    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    var displayName by remember { mutableStateOf(TextFieldValue(initial.displayName, TextRange(initial.displayName.length))) }
+    var baseUrl by remember { mutableStateOf(TextFieldValue(initial.baseUrl, TextRange(initial.baseUrl.length))) }
     var apiStyle by remember { mutableStateOf(initial.apiStyle) }
-    var pathOverride by remember { mutableStateOf(initial.pathOverride) }
-    var modelName by remember { mutableStateOf(initial.modelName) }
+    var pathOverride by remember { mutableStateOf(TextFieldValue(initial.pathOverride, TextRange(initial.pathOverride.length))) }
+    var modelName by remember { mutableStateOf(TextFieldValue(initial.modelName, TextRange(initial.modelName.length))) }
     var authScheme by remember { mutableStateOf(initial.authScheme) }
-    var customAuthHeader by remember { mutableStateOf(initial.customAuthHeader) }
-    var apiKey by remember { mutableStateOf("") }
+    var customAuthHeader by remember { mutableStateOf(TextFieldValue(initial.customAuthHeader, TextRange(initial.customAuthHeader.length))) }
+    var apiKey by remember { mutableStateOf(TextFieldValue("")) }
     var timeout by remember { mutableStateOf(initial.timeoutSeconds.toString()) }
     var retries by remember { mutableStateOf(initial.maxRetries.toString()) }
     var streaming by remember { mutableStateOf(initial.streamingEnabled) }
     var usePrevResp by remember { mutableStateOf(initial.usePreviousResponseId) }
     var reasoningEffort by remember { mutableStateOf(initial.reasoningEffort) }
     var allowCleartext by remember { mutableStateOf(initial.allowCleartextLocal) }
-    var customCaAlias by remember { mutableStateOf(initial.customCaAlias) }
-    var customCaPem by remember { mutableStateOf("") }
+    var customCaAlias by remember { mutableStateOf(TextFieldValue(initial.customCaAlias, TextRange(initial.customCaAlias.length))) }
+    var customCaPem by remember { mutableStateOf(TextFieldValue("")) }
     var presetFilter by remember { mutableStateOf("") }
     var showModelMenu by remember { mutableStateOf(false) }
 
@@ -426,20 +613,20 @@ private fun ProviderEditorDialog(
     }
 
     fun currentProfile() = initial.copy(
-        displayName = displayName.trim().ifBlank { "Provider" },
-        baseUrl = baseUrl.trim(),
+        displayName = displayName.text.trim().ifBlank { "Provider" },
+        baseUrl = baseUrl.text.trim(),
         apiStyle = apiStyle,
-        pathOverride = pathOverride.trim(),
-        modelName = modelName.trim(),
+        pathOverride = pathOverride.text.trim(),
+        modelName = modelName.text.trim(),
         authScheme = authScheme,
-        customAuthHeader = customAuthHeader.trim(),
+        customAuthHeader = customAuthHeader.text.trim(),
         timeoutSeconds = timeout.toIntOrNull()?.coerceIn(5, 300) ?: 60,
         maxRetries = retries.toIntOrNull()?.coerceIn(0, 6) ?: 3,
         streamingEnabled = streaming,
         usePreviousResponseId = usePrevResp,
         reasoningEffort = reasoningEffort,
         allowCleartextLocal = allowCleartext,
-        customCaAlias = customCaAlias.trim()
+        customCaAlias = customCaAlias.text.trim()
     )
 
     AlertDialog(
@@ -460,13 +647,13 @@ private fun ProviderEditorDialog(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     filteredPresets.forEach { preset ->
                         FilterChip(
-                            selected = baseUrl == preset.baseUrl && apiStyle == preset.apiStyle,
+                            selected = baseUrl.text == preset.baseUrl && apiStyle == preset.apiStyle,
                             onClick = {
-                                displayName = preset.label
-                                baseUrl = preset.baseUrl
+                                displayName = TextFieldValue(preset.label, TextRange(preset.label.length))
+                                baseUrl = TextFieldValue(preset.baseUrl, TextRange(preset.baseUrl.length))
                                 apiStyle = preset.apiStyle
                                 authScheme = preset.authScheme
-                                modelName = preset.defaultModel
+                                modelName = TextFieldValue(preset.defaultModel, TextRange(preset.defaultModel.length))
                                 allowCleartext = preset.allowCleartextLocal
                             },
                             label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) }
@@ -474,9 +661,46 @@ private fun ProviderEditorDialog(
                     }
                 }
 
-                OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Display Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = pathOverride, onValueChange = { pathOverride = it }, label = { Text("Path override (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text("Display Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pasteKeyHandler(clipboardManager, context, { displayName }) { displayName = it }
+                )
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                readClipboardTextCompat(clipboardManager, context)?.let { pasted ->
+                                    baseUrl = insertClipboardIntoField(baseUrl, pasted)
+                                }
+                            },
+                            modifier = Modifier.testTag("provider_paste_base_url_button")
+                        ) {
+                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste Base URL")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pasteKeyHandler(clipboardManager, context, { baseUrl }) { baseUrl = it }
+                        .testTag("provider_base_url_input")
+                )
+                OutlinedTextField(
+                    value = pathOverride,
+                    onValueChange = { pathOverride = it },
+                    label = { Text("Path override (optional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pasteKeyHandler(clipboardManager, context, { pathOverride }) { pathOverride = it }
+                )
 
                 Text("API Style", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -492,28 +716,45 @@ private fun ProviderEditorDialog(
                     }
                 }
                 if (authScheme == AuthScheme.CUSTOM_HEADER) {
-                    OutlinedTextField(value = customAuthHeader, onValueChange = { customAuthHeader = it }, label = { Text("Custom Header Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = customAuthHeader,
+                        onValueChange = { customAuthHeader = it },
+                        label = { Text("Custom Header Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pasteKeyHandler(clipboardManager, context, { customAuthHeader }) { customAuthHeader = it }
+                    )
                 }
 
-                OutlinedTextField(
+                MaskedCredentialField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text(if (initial.hasApiKey) "API Key (leave blank to keep stored)" else "API Key") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("provider_api_key_input")
+                    label = if (initial.hasApiKey) "API Key (blank keeps Keystore secret)" else "API Key",
+                    providerHint = displayName.text,
+                    allowOptionalLocal = allowCleartext,
+                    fieldTestTag = "provider_api_key_input",
+                    pasteTestTag = "provider_paste_api_key_button"
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(modifier = Modifier.weight(1f)) {
-                        OutlinedTextField(value = modelName, onValueChange = { modelName = it }, label = { Text("Model Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(
+                            value = modelName,
+                            onValueChange = { modelName = it },
+                            label = { Text("Model Name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .pasteKeyHandler(clipboardManager, context, { modelName }) { modelName = it }
+                        )
                         DropdownMenu(expanded = showModelMenu && fetchedModels.isNotEmpty(), onDismissRequest = { showModelMenu = false }) {
                             fetchedModels.take(40).forEach { m ->
-                                DropdownMenuItem(text = { Text(m) }, onClick = { modelName = m; showModelMenu = false })
+                                DropdownMenuItem(text = { Text(m) }, onClick = { modelName = TextFieldValue(m, TextRange(m.length)); showModelMenu = false })
                             }
                         }
                     }
-                    OutlinedButton(onClick = { onFetchModels(currentProfile(), apiKey.ifBlank { null }); showModelMenu = true }) {
+                    OutlinedButton(onClick = { onFetchModels(currentProfile(), apiKey.text.trim().ifBlank { null }); showModelMenu = true }) {
                         Text("Fetch")
                     }
                 }
@@ -545,16 +786,32 @@ private fun ProviderEditorDialog(
                     Switch(checked = allowCleartext, onCheckedChange = { allowCleartext = it })
                 }
 
-                OutlinedTextField(value = customCaAlias, onValueChange = { customCaAlias = it }, label = { Text("Custom CA alias (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                if (customCaAlias.isNotBlank()) {
-                    OutlinedTextField(value = customCaPem, onValueChange = { customCaPem = it }, label = { Text("Paste PEM certificate") }, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = customCaAlias,
+                    onValueChange = { customCaAlias = it },
+                    label = { Text("Custom CA alias (optional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pasteKeyHandler(clipboardManager, context, { customCaAlias }) { customCaAlias = it }
+                )
+                if (customCaAlias.text.isNotBlank()) {
+                    OutlinedTextField(
+                        value = customCaPem,
+                        onValueChange = { customCaPem = it },
+                        label = { Text("Paste PEM certificate") },
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pasteKeyHandler(clipboardManager, context, { customCaPem }) { customCaPem = it }
+                    )
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { onTest(currentProfile(), apiKey.ifBlank { null }) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { onTest(currentProfile(), apiKey.text.trim().ifBlank { null }) }, modifier = Modifier.weight(1f)) {
                         Text("1-Token Ping")
                     }
-                    FilledTonalButton(onClick = { onRunDiagnostics(currentProfile(), apiKey.ifBlank { null }) }, modifier = Modifier.weight(1f)) {
+                    FilledTonalButton(onClick = { onRunDiagnostics(currentProfile(), apiKey.text.trim().ifBlank { null }) }, modifier = Modifier.weight(1f)) {
                         Text("Full Probe")
                     }
                 }
@@ -569,7 +826,7 @@ private fun ProviderEditorDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(currentProfile(), apiKey.ifBlank { null }, customCaPem.ifBlank { null }) },
+                onClick = { onSave(currentProfile(), apiKey.text.trim().ifBlank { null }, customCaPem.text.trim().ifBlank { null }) },
                 modifier = Modifier.testTag("provider_save_button")
             ) { Text("Save") }
         },

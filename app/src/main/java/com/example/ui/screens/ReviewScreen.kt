@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,8 +22,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.WrapText
+import androidx.compose.material.icons.outlined.FirstPage
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.VerticalSplit
+import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
@@ -32,18 +42,26 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +69,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.core.agent.DiffReviewFeedback
 import com.example.core.model.ChangeType
 import com.example.core.model.HunkDecision
@@ -59,10 +78,12 @@ import com.example.core.model.ProviderProfile
 import com.example.core.tools.DiffSummaryCalculator
 import com.example.ui.components.ChangedFilesChipRail
 import com.example.ui.components.DiffSummaryBar
+import com.example.ui.components.SplitDiffHunkCard
 import com.example.ui.components.StudioEmptyState
 import com.example.ui.components.UnifiedDiffHunkCard
 import com.example.ui.theme.LocalAnvilColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
     pendingChanges: List<ProposedChange>,
@@ -81,6 +102,11 @@ fun ReviewScreen(
     var selectedId by remember { mutableStateOf<String?>(null) }
     var onlyWarnings by remember { mutableStateOf(false) }
     var showReviewerMenu by remember { mutableStateOf(false) }
+    var isSplitView by rememberSaveable { mutableStateOf(false) }
+    var splitSoftWrap by rememberSaveable { mutableStateOf(false) }
+    var splitZoomScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var splitSyncScroll by rememberSaveable { mutableStateOf(true) }
+    var splitScrollResetNonce by remember { mutableIntStateOf(0) }
     val diffSummary = remember(pendingChanges) { DiffSummaryCalculator.fromProposedChanges(pendingChanges) }
     val visibleChanges = remember(pendingChanges, onlyWarnings) {
         if (onlyWarnings) pendingChanges.filter { it.validationWarning != null || it.staleDiskWarning } else pendingChanges
@@ -282,18 +308,170 @@ fun ReviewScreen(
                                         Text("Reject File")
                                     }
                                 }
+
+                                if (selected.hunks.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        SingleChoiceSegmentedButtonRow(
+                                            modifier = Modifier.testTag("review_diff_mode_toggle")
+                                        ) {
+                                            SegmentedButton(
+                                                selected = !isSplitView,
+                                                onClick = { isSplitView = false },
+                                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                                icon = {
+                                                    Icon(
+                                                        Icons.Outlined.ViewStream,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("review_mode_unified")
+                                            ) {
+                                                Text("Unified")
+                                            }
+                                            SegmentedButton(
+                                                selected = isSplitView,
+                                                onClick = { isSplitView = true },
+                                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                                icon = {
+                                                    Icon(
+                                                        Icons.Outlined.VerticalSplit,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("review_mode_split")
+                                            ) {
+                                                Text("Split")
+                                            }
+                                        }
+                                        if (isSplitView) {
+                                            FilterChip(
+                                                selected = splitSoftWrap,
+                                                onClick = { splitSoftWrap = !splitSoftWrap },
+                                                label = { Text("Wrap") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Rounded.WrapText,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("review_split_wrap_toggle")
+                                            )
+                                            FilterChip(
+                                                selected = splitSyncScroll,
+                                                enabled = !splitSoftWrap,
+                                                onClick = { splitSyncScroll = !splitSyncScroll },
+                                                label = { Text(if (splitSyncScroll) "Sync Scroll" else "Unlocked") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        if (splitSyncScroll) Icons.Outlined.Link else Icons.Outlined.LinkOff,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("review_split_sync_toggle")
+                                            )
+                                            if (!splitSoftWrap) {
+                                                FilledTonalButton(
+                                                    onClick = { splitScrollResetNonce++ },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                                    modifier = Modifier.testTag("review_split_reset_scroll")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.FirstPage,
+                                                        contentDescription = "Reset horizontal scroll",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("0px", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.border(1.dp, ext.borderSubtle, RoundedCornerShape(999.dp))
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = { splitZoomScale = (splitZoomScale - 0.15f).coerceIn(0.75f, 2.25f) },
+                                                        enabled = splitZoomScale > 0.76f,
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("review_split_zoom_out")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.ZoomOut,
+                                                            contentDescription = "Zoom out split diff",
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        onClick = { splitZoomScale = 1f },
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("review_split_zoom_reset")
+                                                    ) {
+                                                        Text(
+                                                            text = "${(splitZoomScale * 100f).roundToInt()}%",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { splitZoomScale = (splitZoomScale + 0.15f).coerceIn(0.75f, 2.25f) },
+                                                        enabled = splitZoomScale < 2.24f,
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("review_split_zoom_in")
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.ZoomIn,
+                                                            contentDescription = "Zoom in split diff",
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         if (selected.hunks.isNotEmpty()) {
                             items(selected.hunks, key = { "${selected.id}_${it.index}" }) { hunk ->
-                                UnifiedDiffHunkCard(
-                                    hunk = hunk,
-                                    filePath = selected.relativePath,
-                                    interactive = true,
-                                    onAccept = { onHunkDecision(selected.id, hunk.index, HunkDecision.ACCEPTED) },
-                                    onReject = { onHunkDecision(selected.id, hunk.index, HunkDecision.REJECTED) }
-                                )
+                                if (isSplitView) {
+                                    SplitDiffHunkCard(
+                                        hunk = hunk,
+                                        filePath = selected.relativePath,
+                                        interactive = true,
+                                        softWrap = splitSoftWrap,
+                                        zoomScale = splitZoomScale,
+                                        onZoomChange = { splitZoomScale = it },
+                                        syncHorizontalScroll = splitSyncScroll,
+                                        scrollResetNonce = splitScrollResetNonce,
+                                        onAccept = { onHunkDecision(selected.id, hunk.index, HunkDecision.ACCEPTED) },
+                                        onReject = { onHunkDecision(selected.id, hunk.index, HunkDecision.REJECTED) }
+                                    )
+                                } else {
+                                    UnifiedDiffHunkCard(
+                                        hunk = hunk,
+                                        filePath = selected.relativePath,
+                                        interactive = true,
+                                        onAccept = { onHunkDecision(selected.id, hunk.index, HunkDecision.ACCEPTED) },
+                                        onReject = { onHunkDecision(selected.id, hunk.index, HunkDecision.REJECTED) }
+                                    )
+                                }
                             }
                         } else if (selected.commitMessage != null) {
                             item {

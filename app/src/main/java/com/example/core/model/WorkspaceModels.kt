@@ -198,6 +198,16 @@ data class ProviderPricingRate(
     val outputPerMillionUsd: Double = 0.0
 )
 
+data class BudgetAlertConfig(
+    val enabled: Boolean = true,
+    val preRunConfirmEnabled: Boolean = true,
+    val systemNotificationsEnabled: Boolean = true,
+    val taskWarnCostUsd: Double = 0.25,
+    val monthlySpendWarnUsd: Double = 10.0,
+    val warnTokenPercent: Int = 80,
+    val preRunProjectedTokensWarn: Int = 80_000
+)
+
 /**
  * Dynamic spatial glassmorphic theme configuration (persisted in DataStore).
  * Uses pure-Kotlin hex parsing so validation & clamping are JVM-testable.
@@ -208,7 +218,9 @@ data class GlassThemeConfig(
     val obsidianTintOpacity: Int = 86,
     val hairlineAccentHex: String? = null,
     val hairlineOpacity: Int = 65,
-    val hairlineWidthDp: Float = 1.0f
+    val hairlineWidthDp: Float = 1.0f,
+    val ambientGlowIntensity: Int = 55,
+    val ambientGlowHex: String? = null
 ) {
     fun normalized(): GlassThemeConfig = copy(
         blurIntensityDp = blurIntensityDp.coerceIn(0, 32),
@@ -216,7 +228,9 @@ data class GlassThemeConfig(
         obsidianTintOpacity = obsidianTintOpacity.coerceIn(35, 98),
         hairlineAccentHex = hairlineAccentHex?.let { normalizeHexColor(it) },
         hairlineOpacity = hairlineOpacity.coerceIn(10, 100),
-        hairlineWidthDp = hairlineWidthDp.coerceIn(0.5f, 2.5f)
+        hairlineWidthDp = hairlineWidthDp.coerceIn(0.5f, 2.5f),
+        ambientGlowIntensity = ambientGlowIntensity.coerceIn(0, 100),
+        ambientGlowHex = ambientGlowHex?.let { normalizeHexColor(it) }
     )
 
     companion object {
@@ -241,6 +255,15 @@ data class GlassThemeConfig(
             "Sunset" to "#FB923C",
             "Ice" to "#E2E8F0",
             "Matrix" to "#4ADE80"
+        )
+
+        val ambientGlowPresets = listOf(
+            "Nexus Cyan" to "#38BDF8",
+            "Ultraviolet" to "#8B5CF6",
+            "Emerald" to "#10B981",
+            "Solar" to "#F59E0B",
+            "Crimson" to "#F43F5E",
+            "Indigo" to "#6366F1"
         )
 
         /**
@@ -299,7 +322,12 @@ data class AppSettings(
     val defaultProviderId: String? = null,
     val maxExportFileBytes: Int = 32_768,
     val includeLargeFilesInExport: Boolean = false,
-    val pricingRates: Map<String, ProviderPricingRate> = emptyMap()
+    val pricingRates: Map<String, ProviderPricingRate> = emptyMap(),
+    val budgetConfig: BudgetAlertConfig = BudgetAlertConfig(),
+    val autoTestOnFileChange: Boolean = true,
+    val autoRepairFailingTests: Boolean = true,
+    val maxAutoRepairAttempts: Int = 2,
+    val hapticFeedbackEnabled: Boolean = true
 ) {
     companion object {
         val defaultProtectedPaths = listOf(

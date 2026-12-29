@@ -62,6 +62,7 @@ fun MoreToolsSheet(
     onOpenSnippets: () -> Unit,
     onRunSelfTest: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenStream: () -> Unit = {},
     onOpenShortcuts: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
@@ -168,21 +169,29 @@ fun MoreToolsSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 SheetTile(
                     icon = Icons.Outlined.Terminal,
+                    title = "Agent Stream",
+                    subtitle = "Live steps & FS",
+                    testTag = "more_agent_stream",
+                    onClick = { onDismiss(); onOpenStream() },
+                    modifier = Modifier.weight(1f)
+                )
+                SheetTile(
+                    icon = Icons.Outlined.Terminal,
                     title = "Terminal",
-                    subtitle = if (terminalCount > 0) "$terminalCount run(s)" else "Sandboxed history",
+                    subtitle = if (terminalCount > 0) "$terminalCount run(s)" else "Sandboxed shell",
                     testTag = "more_terminal",
                     onClick = { onDismiss(); onOpenTerminal() },
                     modifier = Modifier.weight(1f)
                 )
-                SheetTile(
-                    icon = Icons.Outlined.Keyboard,
-                    title = "Shortcuts",
-                    subtitle = "Hardware keys",
-                    testTag = "more_shortcuts",
-                    onClick = { onDismiss(); onOpenShortcuts() },
-                    modifier = Modifier.weight(1f)
-                )
             }
+            SheetTile(
+                icon = Icons.Outlined.Keyboard,
+                title = "Keyboard Shortcuts",
+                subtitle = "Hardware key bindings and quick navigation",
+                testTag = "more_shortcuts",
+                onClick = { onDismiss(); onOpenShortcuts() },
+                modifier = Modifier.fillMaxWidth()
+            )
 
             HorizontalDivider()
             SheetSectionHeader("Preferences")

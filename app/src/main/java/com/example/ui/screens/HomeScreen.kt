@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Hub
@@ -102,7 +103,8 @@ fun HomeScreen(
     onOpenProviders: () -> Unit,
     onOpenAnalytics: () -> Unit,
     onOpenReview: () -> Unit,
-    onOpenGit: () -> Unit
+    onOpenGit: () -> Unit,
+    onOpenRefactorAgent: () -> Unit = {}
 ) {
     val ext = LocalAnvilColors.current
     val safLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -141,7 +143,7 @@ fun HomeScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "OBSIDIAN FORGE",
+                                text = "NEXUS STUDIO",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold
@@ -167,7 +169,7 @@ fun HomeScreen(
                     }
 
                     Text(
-                        text = activeWorkspace?.name ?: "Anvil Code",
+                        text = activeWorkspace?.name ?: "Nexus Code",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -198,6 +200,24 @@ fun HomeScreen(
                             Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("New / Clone")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenRefactorAgent,
+                            modifier = Modifier.testTag("home_refactor_agent_button")
+                        ) {
+                            Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Refactor Agent")
+                        }
+                        if (providers.isEmpty()) {
+                            OutlinedButton(
+                                onClick = onOpenProviders,
+                                modifier = Modifier.testTag("home_setup_provider_button")
+                            ) {
+                                Icon(Icons.Outlined.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Setup Provider")
+                            }
                         }
                     }
                 }

@@ -104,17 +104,19 @@ class SecretVault(context: Context) {
         hasSlot || !prefs.getString("api_key_$providerId", null).isNullOrBlank()
     }
 
-    fun deleteProviderSecrets(providerId: String) = synchronized(lock) {
-        val metaList = loadMeta()
-        val removed = metaList.filter { it.providerId == providerId }
-        val editor = prefs.edit()
-            .remove("api_key_$providerId")
-            .remove("ca_cert_$providerId")
-            .remove("vault_policy_$providerId")
-            .remove("vault_cursor_$providerId")
-        removed.forEach { editor.remove("vault_secret_${it.id}") }
-        editor.apply()
-        saveMeta(metaList.filterNot { it.providerId == providerId })
+    fun deleteProviderSecrets(providerId: String) {
+        synchronized(lock) {
+            val metaList = loadMeta()
+            val removed = metaList.filter { it.providerId == providerId }
+            val editor = prefs.edit()
+                .remove("api_key_$providerId")
+                .remove("ca_cert_$providerId")
+                .remove("vault_policy_$providerId")
+                .remove("vault_cursor_$providerId")
+            removed.forEach { editor.remove("vault_secret_${it.id}") }
+            editor.apply()
+            saveMeta(metaList.filterNot { it.providerId == providerId })
+        }
     }
 
     // --- Custom CA certificates ---
@@ -132,6 +134,44 @@ class SecretVault(context: Context) {
 
     fun listCustomCaAliases(): List<String> =
         prefs.all.keys.filter { it.startsWith("ca_pem_") }.map { it.removePrefix("ca_pem_") }.sorted()
+
+    // --- Encrypted Git HTTPS Personal Access Token (PAT) storage ---
+
+    fun setGitCredentials(workspaceId: String, username: String, token: String) {
+        synchronized(lock) {
+            val cleanUser = username.trim().ifBlank { "x-access-token" }
+            val editor = prefs.edit().putString("git_user_$workspaceId", cleanUser)
+            if (token.isNotBlank()) {
+                editor.putString("git_pat_$workspaceId", encryptFallbackAware(token.trim()))
+            }
+            editor.apply()
+        }
+    }
+
+    fun getGitCredentials(workspaceId: String): Pair<String, String> = synchronized(lock) {
+        val user = prefs.getString("git_user_$workspaceId", null)?.ifBlank { "x-access-token" } ?: "x-access-token"
+        val raw = prefs.getString("git_pat_$workspaceId", null)
+        val token = raw?.let { decryptFallbackAware(it) }.orEmpty()
+        user to token
+    }
+
+    fun hasGitToken(workspaceId: String): Boolean = synchronized(lock) {
+        !prefs.getString("git_pat_$workspaceId", null).isNullOrBlank()
+    }
+
+    fun getGitTokenFingerprint(workspaceId: String): String = synchronized(lock) {
+        val token = getGitCredentials(workspaceId).second
+        if (token.isBlank()) "" else VaultLogic.maskApiKey(token)
+    }
+
+    fun clearGitCredentials(workspaceId: String) {
+        synchronized(lock) {
+            prefs.edit()
+                .remove("git_user_$workspaceId")
+                .remove("git_pat_$workspaceId")
+                .apply()
+        }
+    }
 
     // --- Multi-key Encrypted Vault API ---
 
@@ -156,15 +196,17 @@ class SecretVault(context: Context) {
         raw?.let { runCatching { KeyRotationPolicy.valueOf(it) }.getOrNull() } ?: KeyRotationPolicy.MANUAL
     }
 
-    fun setRotationPolicy(providerId: String, policy: KeyRotationPolicy) = synchronized(lock) {
-        prefs.edit().putString("vault_policy_$providerId", policy.name).apply()
-        appendAudit(
-            providerId = providerId,
-            keyLabel = "Policy",
-            maskedFingerprint = "—",
-            eventType = VaultAuditEventType.POLICY_CHANGED,
-            detail = "Rotation set to ${policy.displayName}"
-        )
+    fun setRotationPolicy(providerId: String, policy: KeyRotationPolicy) {
+        synchronized(lock) {
+            prefs.edit().putString("vault_policy_$providerId", policy.name).apply()
+            appendAudit(
+                providerId = providerId,
+                keyLabel = "Policy",
+                maskedFingerprint = "—",
+                eventType = VaultAuditEventType.POLICY_CHANGED,
+                detail = "Rotation set to ${policy.displayName}"
+            )
+        }
     }
 
     fun getRotationPolicies(providerIds: List<String>): Map<String, KeyRotationPolicy> = synchronized(lock) {
@@ -282,85 +324,138 @@ class SecretVault(context: Context) {
         return slot
     }
 
-    fun promoteCredential(providerId: String, keyId: String) = synchronized(lock) {
-        val list = loadMeta().toMutableList()
-        val targetIdx = list.indexOfFirst { it.id == keyId && it.providerId == providerId }
-        if (targetIdx < 0) return
-        val target = list[targetIdx]
-        if (target.status == KeySlotStatus.REVOKED) return
-        val secret = readSecretForSlot(target.id)
-        if (secret.isBlank()) return
+    fun promoteCredential(providerId: String, keyId: String) {
+        synchronized(lock) {
+            val list = loadMeta().toMutableList()
+            val targetIdx = list.indexOfFirst { it.id == keyId && it.providerId == providerId }
+            if (targetIdx < 0) return@synchronized
+            val target = list[targetIdx]
+            if (target.status == KeySlotStatus.REVOKED) return@synchronized
+            val secret = readSecretForSlot(target.id)
+            if (secret.isBlank()) return@synchronized
 
-        for (idx in list.indices) {
-            val item = list[idx]
-            if (item.providerId == providerId && item.status == KeySlotStatus.ACTIVE) {
-                list[idx] = item.copy(status = KeySlotStatus.STANDBY)
-            }
-        }
-        list[targetIdx] = target.copy(status = KeySlotStatus.ACTIVE)
-        prefs.edit().putString("api_key_$providerId", encryptFallbackAware(secret)).apply()
-        saveMeta(list)
-        appendAudit(
-            providerId = providerId,
-            keyLabel = target.label,
-            maskedFingerprint = target.maskedFingerprint,
-            eventType = VaultAuditEventType.PROMOTED,
-            detail = "Promoted standby credential to Active"
-        )
-    }
-
-    fun revokeCredential(providerId: String, keyId: String) = synchronized(lock) {
-        val list = loadMeta().toMutableList()
-        val idx = list.indexOfFirst { it.id == keyId && it.providerId == providerId }
-        if (idx < 0) return
-        val target = list[idx]
-        prefs.edit().remove("vault_secret_${target.id}").apply()
-        list[idx] = target.copy(status = KeySlotStatus.REVOKED, lastErrorRedacted = "Revoked and wiped")
-
-        if (target.status == KeySlotStatus.ACTIVE) {
-            val replacementIdx = list.indexOfFirst {
-                it.providerId == providerId && it.id != keyId && it.status == KeySlotStatus.STANDBY
-            }
-            if (replacementIdx >= 0) {
-                val rep = list[replacementIdx]
-                list[replacementIdx] = rep.copy(status = KeySlotStatus.ACTIVE)
-                val repSecret = readSecretForSlot(rep.id)
-                if (repSecret.isNotBlank()) {
-                    prefs.edit().putString("api_key_$providerId", encryptFallbackAware(repSecret)).apply()
+            for (idx in list.indices) {
+                val item = list[idx]
+                if (item.providerId == providerId && item.status == KeySlotStatus.ACTIVE) {
+                    list[idx] = item.copy(status = KeySlotStatus.STANDBY)
                 }
-            } else {
-                prefs.edit().remove("api_key_$providerId").apply()
             }
+            list[targetIdx] = target.copy(status = KeySlotStatus.ACTIVE)
+            prefs.edit().putString("api_key_$providerId", encryptFallbackAware(secret)).apply()
+            saveMeta(list)
+            appendAudit(
+                providerId = providerId,
+                keyLabel = target.label,
+                maskedFingerprint = target.maskedFingerprint,
+                eventType = VaultAuditEventType.PROMOTED,
+                detail = "Promoted standby credential to Active"
+            )
         }
-        saveMeta(list)
-        appendAudit(
-            providerId = providerId,
-            keyLabel = target.label,
-            maskedFingerprint = target.maskedFingerprint,
-            eventType = VaultAuditEventType.REVOKED,
-            detail = "Secret permanently wiped from encrypted storage"
-        )
     }
 
-    fun updateCredentialQuota(keyId: String, monthlyQuota: Long) = synchronized(lock) {
-        val list = loadMeta().toMutableList()
-        val idx = list.indexOfFirst { it.id == keyId }
-        if (idx < 0) return
-        val target = list[idx]
-        val safeQuota = monthlyQuota.coerceAtLeast(0L)
-        list[idx] = target.copy(monthlyTokenQuota = safeQuota)
-        saveMeta(list)
-        appendAudit(
-            providerId = target.providerId,
-            keyLabel = target.label,
-            maskedFingerprint = target.maskedFingerprint,
-            eventType = VaultAuditEventType.QUOTA_UPDATED,
-            detail = if (safeQuota == 0L) "Set quota to unlimited" else "Set quota to $safeQuota tokens"
-        )
+    fun revokeCredential(providerId: String, keyId: String) {
+        synchronized(lock) {
+            val list = loadMeta().toMutableList()
+            val idx = list.indexOfFirst { it.id == keyId && it.providerId == providerId }
+            if (idx < 0) return@synchronized
+            val target = list[idx]
+            prefs.edit().remove("vault_secret_${target.id}").apply()
+            list[idx] = target.copy(status = KeySlotStatus.REVOKED, lastErrorRedacted = "Revoked and wiped")
+
+            if (target.status == KeySlotStatus.ACTIVE) {
+                val replacementIdx = list.indexOfFirst {
+                    it.providerId == providerId && it.id != keyId && it.status == KeySlotStatus.STANDBY
+                }
+                if (replacementIdx >= 0) {
+                    val rep = list[replacementIdx]
+                    list[replacementIdx] = rep.copy(status = KeySlotStatus.ACTIVE)
+                    val repSecret = readSecretForSlot(rep.id)
+                    if (repSecret.isNotBlank()) {
+                        prefs.edit().putString("api_key_$providerId", encryptFallbackAware(repSecret)).apply()
+                    }
+                } else {
+                    prefs.edit().remove("api_key_$providerId").apply()
+                }
+            }
+            saveMeta(list)
+            appendAudit(
+                providerId = providerId,
+                keyLabel = target.label,
+                maskedFingerprint = target.maskedFingerprint,
+                eventType = VaultAuditEventType.REVOKED,
+                detail = "Secret permanently wiped from encrypted storage"
+            )
+        }
+    }
+
+    fun updateCredentialQuota(keyId: String, monthlyQuota: Long) {
+        synchronized(lock) {
+            val list = loadMeta().toMutableList()
+            val idx = list.indexOfFirst { it.id == keyId }
+            if (idx < 0) return@synchronized
+            val target = list[idx]
+            val safeQuota = monthlyQuota.coerceAtLeast(0L)
+            list[idx] = target.copy(monthlyTokenQuota = safeQuota)
+            saveMeta(list)
+            appendAudit(
+                providerId = target.providerId,
+                keyLabel = target.label,
+                maskedFingerprint = target.maskedFingerprint,
+                eventType = VaultAuditEventType.QUOTA_UPDATED,
+                detail = if (safeQuota == 0L) "Set quota to unlimited" else "Set quota to $safeQuota tokens"
+            )
+        }
     }
 
     fun getSecretBySlotId(keyId: String): String = synchronized(lock) {
         readSecretForSlot(keyId)
+    }
+
+    fun updateCredentialSecret(providerId: String, keyId: String, newApiKey: String): Boolean = synchronized(lock) {
+        val clean = newApiKey.trim()
+        require(clean.isNotBlank()) { "API key cannot be blank." }
+        val list = loadMeta().toMutableList()
+        val idx = list.indexOfFirst { it.id == keyId && it.providerId == providerId }
+        if (idx < 0) return@synchronized false
+        val current = list[idx]
+        if (current.status == KeySlotStatus.REVOKED) return@synchronized false
+        storeSecretForSlot(current.id, clean)
+        val fp = VaultLogic.maskApiKey(clean)
+        list[idx] = current.copy(
+            maskedFingerprint = fp,
+            lastRotatedAtMs = System.currentTimeMillis(),
+            lastErrorRedacted = null
+        )
+        if (current.status == KeySlotStatus.ACTIVE) {
+            prefs.edit().putString("api_key_$providerId", encryptFallbackAware(clean)).apply()
+        }
+        saveMeta(list)
+        appendAudit(
+            providerId = providerId,
+            keyLabel = current.label,
+            maskedFingerprint = fp,
+            eventType = VaultAuditEventType.ROTATED,
+            detail = "Updated encrypted credential value"
+        )
+        true
+    }
+
+    fun verifyKeystoreIntegrity(): Pair<Boolean, String> = synchronized(lock) {
+        runCatching {
+            val probe = "vault-probe-${System.nanoTime()}"
+            val sealed = encryptFallbackAware(probe)
+            if (!sealed.startsWith("ENC1:")) {
+                return@runCatching false to "Device Keystore unavailable; using app-private EncryptedSharedPreferences"
+            }
+            val unsealed = decryptFallbackAware(sealed)
+            if (unsealed == probe) {
+                true to "AndroidKeyStore AES-256-GCM Seal Verified"
+            } else {
+                false to "Keystore round-trip mismatch"
+            }
+        }.getOrElse { err ->
+            false to "Keystore probe error: ${err.message ?: "unknown"}"
+        }
     }
 
     fun resolveActiveApiKey(providerId: String, advanceRotation: Boolean = false): Pair<String?, String> =
@@ -392,66 +487,70 @@ class SecretVault(context: Context) {
         latencyMs: Long,
         httpStatus: Int?,
         errorMessage: String?
-    ) = synchronized(lock) {
-        ensureLegacyMigrated(providerId)
-        val now = System.currentTimeMillis()
-        val list = loadMeta().toMutableList()
-        val idx = when {
-            keyId != null -> list.indexOfFirst { it.id == keyId }
-            else -> list.indexOfFirst { it.providerId == providerId && it.status == KeySlotStatus.ACTIVE }
-                .takeIf { it >= 0 }
-                ?: list.indexOfFirst { it.providerId == providerId && it.status != KeySlotStatus.REVOKED }
+    ) {
+        synchronized(lock) {
+            ensureLegacyMigrated(providerId)
+            val now = System.currentTimeMillis()
+            val list = loadMeta().toMutableList()
+            val idx = when {
+                keyId != null -> list.indexOfFirst { it.id == keyId }
+                else -> list.indexOfFirst { it.providerId == providerId && it.status == KeySlotStatus.ACTIVE }
+                    .takeIf { it >= 0 }
+                    ?: list.indexOfFirst { it.providerId == providerId && it.status != KeySlotStatus.REVOKED }
+            }
+            if (idx < 0) return@synchronized
+            val item = list[idx]
+            val rawSecret = readSecretForSlot(item.id)
+            val safeErr = errorMessage?.let { VaultLogic.redactSecret(it, rawSecret) }?.take(180)
+            val sample = VaultHealthSample(
+                timestampMs = now,
+                latencyMs = latencyMs.coerceAtLeast(0L),
+                success = success,
+                httpStatus = httpStatus
+            )
+            val nextStatus = when {
+                httpStatus == 429 -> KeySlotStatus.RATE_LIMITED
+                success && item.status == KeySlotStatus.RATE_LIMITED -> KeySlotStatus.STANDBY
+                else -> item.status
+            }
+            list[idx] = item.copy(
+                status = nextStatus,
+                lastCheckedAtMs = now,
+                requestCount = item.requestCount + 1,
+                errorCount = item.errorCount + if (success) 0 else 1,
+                healthHistory = VaultLogic.appendHealthSample(item.healthHistory, sample),
+                lastErrorRedacted = if (success) null else safeErr
+            )
+            saveMeta(list)
+            appendAudit(
+                providerId = providerId,
+                keyLabel = item.label,
+                maskedFingerprint = item.maskedFingerprint,
+                eventType = if (success) VaultAuditEventType.PING_OK else VaultAuditEventType.PING_FAIL,
+                detail = if (success) "${latencyMs}ms (HTTP ${httpStatus ?: 200})" else (safeErr ?: "HTTP ${httpStatus ?: "error"}")
+            )
         }
-        if (idx < 0) return
-        val item = list[idx]
-        val rawSecret = readSecretForSlot(item.id)
-        val safeErr = errorMessage?.let { VaultLogic.redactSecret(it, rawSecret) }?.take(180)
-        val sample = VaultHealthSample(
-            timestampMs = now,
-            latencyMs = latencyMs.coerceAtLeast(0L),
-            success = success,
-            httpStatus = httpStatus
-        )
-        val nextStatus = when {
-            httpStatus == 429 -> KeySlotStatus.RATE_LIMITED
-            success && item.status == KeySlotStatus.RATE_LIMITED -> KeySlotStatus.STANDBY
-            else -> item.status
-        }
-        list[idx] = item.copy(
-            status = nextStatus,
-            lastCheckedAtMs = now,
-            requestCount = item.requestCount + 1,
-            errorCount = item.errorCount + if (success) 0 else 1,
-            healthHistory = VaultLogic.appendHealthSample(item.healthHistory, sample),
-            lastErrorRedacted = if (success) null else safeErr
-        )
-        saveMeta(list)
-        appendAudit(
-            providerId = providerId,
-            keyLabel = item.label,
-            maskedFingerprint = item.maskedFingerprint,
-            eventType = if (success) VaultAuditEventType.PING_OK else VaultAuditEventType.PING_FAIL,
-            detail = if (success) "${latencyMs}ms (HTTP ${httpStatus ?: 200})" else (safeErr ?: "HTTP ${httpStatus ?: "error"}")
-        )
     }
 
-    fun recordTokenUsage(providerId: String, keyId: String?, tokens: Long) = synchronized(lock) {
-        if (tokens <= 0L) return
-        ensureLegacyMigrated(providerId)
-        val list = loadMeta().toMutableList()
-        val idx = when {
-            keyId != null -> list.indexOfFirst { it.id == keyId }
-            else -> list.indexOfFirst { it.providerId == providerId && it.status == KeySlotStatus.ACTIVE }
+    fun recordTokenUsage(providerId: String, keyId: String?, tokens: Long) {
+        synchronized(lock) {
+            if (tokens <= 0L) return@synchronized
+            ensureLegacyMigrated(providerId)
+            val list = loadMeta().toMutableList()
+            val idx = when {
+                keyId != null -> list.indexOfFirst { it.id == keyId }
+                else -> list.indexOfFirst { it.providerId == providerId && it.status == KeySlotStatus.ACTIVE }
+            }
+            if (idx < 0) return@synchronized
+            val item = list[idx]
+            list[idx] = item.copy(
+                tokensUsed = item.tokensUsed + tokens,
+                requestCount = item.requestCount + 1,
+                lastUsedAtMs = System.currentTimeMillis(),
+                quotaBuckets = VaultLogic.appendQuotaBucket(item.quotaBuckets, tokens)
+            )
+            saveMeta(list)
         }
-        if (idx < 0) return
-        val item = list[idx]
-        list[idx] = item.copy(
-            tokensUsed = item.tokensUsed + tokens,
-            requestCount = item.requestCount + 1,
-            lastUsedAtMs = System.currentTimeMillis(),
-            quotaBuckets = VaultLogic.appendQuotaBucket(item.quotaBuckets, tokens)
-        )
-        saveMeta(list)
     }
 
     private fun ensureLegacyMigrated(providerId: String) {
